@@ -1,5 +1,5 @@
 /* Service Worker for Assignment Tracker – Bagong Kongregasyon (NC) */
-const CACHE_NAME = 'nc-cache-v71';
+const CACHE_NAME = 'nc-cache-v73';
 const ASSETS = [
   './',
   './index.html',
@@ -38,6 +38,8 @@ self.addEventListener('activate', event => {
 
 self.addEventListener('fetch', event => {
   const req = event.request;
+  // v72: huwag galawin ang mga request sa ibang site (hal. GitHub sync) — laging diretso sa internet, hindi naka-cache
+  if (new URL(req.url).origin !== self.location.origin) return;
   // Navigation requests: try network, fall back to cached index.html when offline
   if (req.mode === 'navigate') {
     event.respondWith(

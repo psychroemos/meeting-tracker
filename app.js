@@ -67,7 +67,7 @@
         }
 
         // Initialize
-        const APP_VERSION = 'v71';
+        const APP_VERSION = 'v73';
         function init() {
             const vEl = document.getElementById('appVersion'); if (vEl) vEl.textContent = APP_VERSION;
             loadData();
@@ -87,6 +87,7 @@
             updateGridStartMonth();
             switchView('grid'); // Show grid view by default
                     checkBackupReminder();
+            syncInit(); // v72: GitHub sync (kunin ang pinakabagong data)
         }
 
         // Set grid start month based on selected month (center it in the visible range)
@@ -188,6 +189,7 @@
             localStorage.setItem('nc_sundayAssignments', JSON.stringify(sundayAssignments));
             localStorage.setItem('nc_brotherEligibility', JSON.stringify(brotherEligibility));
             localStorage.setItem('nc_people', JSON.stringify(people));
+            syncMarkDirty(); // v72
         }
 
         function loadData() {
@@ -2106,12 +2108,13 @@
 
         function saveMeetingEditorData() {
             localStorage.setItem('nc_meetingEditorData', JSON.stringify(meetingEditorData));
+            syncMarkDirty(); // v72
         }
 
         // v51: persistent workbook-detail lookup — hindi nawawala, hindi umaasa sa re-import ng eksaktong buwan.
         // Key: Huwebes ng linggo → { malinis na pamagat (lowercase) → detail/context line }.
         let wbDetails = {};
-        function saveWbDetails() { localStorage.setItem('nc_wbDetails', JSON.stringify(wbDetails)); }
+        function saveWbDetails() { localStorage.setItem('nc_wbDetails', JSON.stringify(wbDetails)); syncMarkDirty(); }
         function loadWbDetails() { try { wbDetails = JSON.parse(localStorage.getItem('nc_wbDetails') || '{}'); } catch (e) { wbDetails = {}; } }
         function wbDetailKeyTitle(title) { return String(title || '').toLowerCase().replace(/\s+/g, ' ').trim(); } // buong pamagat (kasama ang minuto) para magkaiba ang dalawang magkaparehong-pangalan na bahagi sa isang linggo
         // v57: ang value ay string (isang bahagi) o array (parehong pamagat nang 2+ beses sa isang linggo, ayon sa pagkakasunod)
@@ -2791,7 +2794,7 @@ function wbWeekToThursday(label, ctx) {
         // ayon sa file. Laging may preview muna; ang nasa file ang masusunod. Ang mga awit at pamagat ay hindi ginagalaw.
         let nameAliases = {};   // normName(pangalan sa PDF) → pangalan sa roster
         function loadNameAliases() { try { nameAliases = JSON.parse(localStorage.getItem('nc_nameAliases') || '{}') || {}; } catch (e) { nameAliases = {}; } }
-        function saveNameAliases() { localStorage.setItem('nc_nameAliases', JSON.stringify(nameAliases)); }
+        function saveNameAliases() { localStorage.setItem('nc_nameAliases', JSON.stringify(nameAliases)); syncMarkDirty(); }
 
         let pdfJsPromise = null;
         function loadPdfJs() {
@@ -3245,7 +3248,7 @@ function wbWeekToThursday(label, ctx) {
         let rosterFilter = { search: '', missingGenderOnly: false };
         let rosterOpen = false;
 
-        function saveStudentSettings() { localStorage.setItem('nc_studentSettings', JSON.stringify(studentSettings)); }
+        function saveStudentSettings() { localStorage.setItem('nc_studentSettings', JSON.stringify(studentSettings)); syncMarkDirty(); }
         function loadStudentSettings() {
             try { const s = JSON.parse(localStorage.getItem('nc_studentSettings') || '{}'); studentSettings = { ...studentSettings, ...s }; } catch (e) {}
         }
@@ -3880,7 +3883,7 @@ function wbWeekToThursday(label, ctx) {
         let meetingSettings = { congName: 'Pansol Congregation', startTime: '18:45', openingMin: 5, middleMin: 4, closingMin: 5, counselMin: 1, msMayChair: false, anchorClosing: true, msTalkMax: 2, msLivingMin: 1, brotherPairs: 2, meetingDay: 2, meetingDayFrom: '2026-11-16' }; // v68: Martes ang pulong (simula linggo ng Nob 16, 2026)
         let msPanelOpen = false;
 
-        function saveMeetingSettings() { localStorage.setItem('nc_meetingSettings', JSON.stringify(meetingSettings)); }
+        function saveMeetingSettings() { localStorage.setItem('nc_meetingSettings', JSON.stringify(meetingSettings)); syncMarkDirty(); }
         function loadMeetingSettings() {
             try { const s = JSON.parse(localStorage.getItem('nc_meetingSettings') || '{}'); meetingSettings = { ...meetingSettings, ...s }; } catch (e) {}
             // Pangalan ng kongregasyon: kung wala pa, o kung luma pang placeholder ("New Congregation", atbp.),
@@ -5347,7 +5350,7 @@ function wbWeekToThursday(label, ctx) {
         function getAcceptedWarnings() {
             try { return new Set(JSON.parse(localStorage.getItem('nc_acceptedWarnings') || '[]')); } catch (e) { return new Set(); }
         }
-        function saveAcceptedWarnings(set) { localStorage.setItem('nc_acceptedWarnings', JSON.stringify([...set])); }
+        function saveAcceptedWarnings(set) { localStorage.setItem('nc_acceptedWarnings', JSON.stringify([...set])); syncMarkDirty(); }
         function acceptWarnings(fps) {
             if (!fps || !fps.length) return;
             const set = getAcceptedWarnings();
@@ -6796,6 +6799,395 @@ function findMonthRepeats() {
             doc.setTitle(`S-140 ${mName} ${year} — Iskedyul ng Pulong sa Gitnang Sanlinggo`);
             doc.setCreator('Assignment Tracker');
             return await doc.save();
+        }
+
+
+        // ==================== v72: AUTO-SYNC SA GITHUB (data lang) ====================
+        // Iisang file (data.json) sa isang PRIVATE na GitHub repo. Pagbukas / pagbalik sa tab / bawat 90s: kinukuha ang
+        // pinakabago. ~5s pagkatapos ng bawat pagbabago: ina-upload. Kung may binago sa DALAWANG device bago mag-sync,
+        // magtatanong kung alin ang itatago; ang hindi pinili ay sine-save sa conflicts/ sa repo (walang nawawala).
+        // Ang token at mga setting ng sync ay nasa device lang (hindi isini-sync, hindi kasama sa backup).
+        const SYNC_KEYS = ['nc_brothers', 'nc_assignments', 'nc_sundayAssignments', 'nc_brotherEligibility', 'nc_people',
+            'nc_meetingEditorData', 'nc_meetingSettings', 'nc_studentSettings', 'nc_nameAliases', 'nc_acceptedWarnings', 'nc_wbDetails'];
+        const SYNC_PUSH_DELAY = 5000, SYNC_POLL_MS = 90000;
+        let syncCfg = null;            // { repo: 'owner/name', branch, path, token, device }
+        let syncState = {};            // { sha, dirty, lastSync, lastFrom, paused }
+        let syncSuppress = 1;          // > 0 = huwag markahan bilang binago (habang nag-i-init o naglalagay ng data mula sa GitHub)
+        let syncGen = 0, syncBusy = false, syncAgain = null, syncTimer = null, syncLastPull = 0, syncStatusNow = { kind: 'off', text: '' };
+
+        function syncLoad() {
+            try { syncCfg = JSON.parse(localStorage.getItem('nc_syncConfig') || 'null'); } catch (e) { syncCfg = null; }
+            try { syncState = JSON.parse(localStorage.getItem('nc_syncState') || '{}') || {}; } catch (e) { syncState = {}; }
+        }
+        function syncSaveCfg() { if (syncCfg) localStorage.setItem('nc_syncConfig', JSON.stringify(syncCfg)); else localStorage.removeItem('nc_syncConfig'); }
+        function syncSaveState() { localStorage.setItem('nc_syncState', JSON.stringify(syncState)); }
+        function syncReady() { return !!(syncCfg && syncCfg.repo && syncCfg.token); }
+        function syncGuessDevice() { return /iPad|Android|Tablet|Mobile/i.test(navigator.userAgent || '') ? 'Tablet' : 'Laptop'; }
+
+        // tinatawag ng bawat save function (saveData, saveMeetingEditorData, …)
+        function syncMarkDirty() {
+            if (syncSuppress > 0 || !syncReady()) return;
+            syncGen++;
+            if (!syncState.dirty) { syncState.dirty = true; syncSaveState(); }
+            syncSetStatus(syncState.paused ? 'paused' : 'pending');
+            if (syncState.paused) return;
+            clearTimeout(syncTimer);
+            syncTimer = setTimeout(() => syncRun('push'), SYNC_PUSH_DELAY);
+        }
+
+        // ---- status sa header ----
+        function syncSetStatus(kind, text) {
+            syncStatusNow = { kind, text: text || '' };
+            const el = document.getElementById('syncStatus');
+            if (!el) return;
+            const t = syncState.lastSync ? new Date(syncState.lastSync).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+            const L = {
+                off: ['☁ Sync off — set up', 'Click to connect GitHub sync'],
+                busy: ['⏳ Syncing…', 'Talking to GitHub'],
+                ok: [`☁ Synced${t ? ' ' + t : ''}`, text || 'Everything on this device is saved to GitHub'],
+                pending: ['● Not synced yet', 'Your latest change will be uploaded in a few seconds'],
+                offline: ['⚠ Offline — will sync', text || 'No internet. Changes stay on this device and upload when you are back online.'],
+                error: ['⚠ Sync error', text || 'Click for details'],
+                paused: ['⏸ Sync paused', 'Both devices changed the data. Click to choose which to keep.']
+            }[kind] || ['☁', ''];
+            el.textContent = L[0];
+            el.title = (kind === 'error' && text ? text : L[1]) + (syncCfg && syncCfg.device ? `\nThis device: ${syncCfg.device}` : '');
+            el.className = 'sync-status sync-' + kind;
+        }
+
+        // ---- GitHub API ----
+        function b64EncodeUtf8(str) {
+            const bytes = new TextEncoder().encode(str);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            return btoa(bin);
+        }
+        function b64DecodeUtf8(b64) {
+            const bin = atob(String(b64 || '').replace(/\s/g, ''));
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return new TextDecoder().decode(bytes);
+        }
+        function syncFilePath(p) { return String(p).split('/').map(encodeURIComponent).join('/'); }
+        async function ghFetch(method, url, body, accept) {
+            const res = await fetch(url, {
+                method, cache: 'no-store',
+                headers: Object.assign({ Accept: accept || 'application/vnd.github+json', Authorization: `Bearer ${syncCfg.token}` },
+                    body ? { 'Content-Type': 'application/json' } : {}),
+                body: body ? JSON.stringify(body) : undefined
+            });
+            let json = null, text = '';
+            try { text = await res.text(); json = text ? JSON.parse(text) : null; } catch (e) { json = null; }
+            return { status: res.status, ok: res.ok, json, text };
+        }
+        function ghContentsUrl(path, withRef) {
+            return `https://api.github.com/repos/${syncCfg.repo}/contents/${syncFilePath(path)}` + (withRef ? `?ref=${encodeURIComponent(syncCfg.branch || 'main')}` : '');
+        }
+        function ghError(r, what) {
+            const msg = (r.json && r.json.message) || '';
+            if (r.status === 401) return new Error('The GitHub token is wrong or has expired. Make a new token and paste it in ☁ Sync settings.');
+            if (r.status === 403) return new Error(/rate limit/i.test(msg) ? 'GitHub rate limit reached — sync will retry later.' : 'The token has no permission. It needs "Contents: Read and write" on the data repo.');
+            if (r.status === 404) return new Error(`Repo "${syncCfg.repo}" (branch "${syncCfg.branch || 'main'}") was not found, or the token cannot see it. Check the spelling, and that the token's "Repository access" includes this repo.`);
+            return new Error(`GitHub ${what}: ${r.status} ${msg}`.trim());
+        }
+        // { exists, sha, file }
+        async function ghGetData() {
+            const r = await ghFetch('GET', ghContentsUrl(syncCfg.path || 'data.json', true));
+            // v73: bagong repo na walang laman — "This repository is empty." → wala pang data (hindi error)
+            if ((r.status === 404 || r.status === 409) && r.json && /repository is empty/i.test(r.json.message || '')) return { exists: false, emptyRepo: true };
+            if (r.status === 404 && r.json && /not found/i.test(r.json.message || '')) {
+                // file wala pa — tiyakin na ang repo mismo ay naaabot
+                const repo = await ghFetch('GET', `https://api.github.com/repos/${syncCfg.repo}`);
+                if (!repo.ok) throw ghError(repo, 'repo');
+                return { exists: false };
+            }
+            if (!r.ok) throw ghError(r, 'read');
+            let text = r.json && r.json.content ? b64DecodeUtf8(r.json.content) : '';
+            if (!text) { // > 1 MB: kunin nang raw
+                const raw = await ghFetch('GET', ghContentsUrl(syncCfg.path || 'data.json', true), null, 'application/vnd.github.raw+json');
+                if (!raw.ok) throw ghError(raw, 'read');
+                text = raw.text;
+            }
+            let file;
+            try { file = JSON.parse(text); } catch (e) { throw new Error('data.json on GitHub is not valid JSON. Restore an older version in the repo history.'); }
+            if (!file || typeof file.data !== 'object') throw new Error('data.json on GitHub is not tracker data.');
+            return { exists: true, sha: r.json.sha, file };
+        }
+        async function ghPut(path, contentStr, sha, message, noBranch) {
+            const body = { message, content: b64EncodeUtf8(contentStr) };
+            if (!noBranch) body.branch = syncCfg.branch || 'main'; // v73: sa walang-lamang repo, hayaan ang GitHub na gumawa ng branch
+            if (sha) body.sha = sha;
+            return ghFetch('PUT', ghContentsUrl(path, false), body);
+        }
+
+        // ---- data ----
+        function syncCollect() {
+            const data = {};
+            SYNC_KEYS.forEach(k => { const v = localStorage.getItem(k); if (v != null) { try { data[k] = JSON.parse(v); } catch (e) {} } });
+            return data;
+        }
+        function syncFileFrom(data) {
+            return { app: 'pansol-oclm-tracker', format: 1, savedAt: new Date().toISOString(), device: (syncCfg && syncCfg.device) || '', appVersion: APP_VERSION, data };
+        }
+        function syncHash(data) {
+            const str = JSON.stringify(SYNC_KEYS.map(k => data[k] === undefined ? null : data[k]));
+            let h = 2166136261;
+            for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+            return (h >>> 0).toString(16) + ':' + str.length;
+        }
+        function syncHasData(data) { return ((data.nc_brothers || []).length + (data.nc_assignments || []).length + (data.nc_people || []).length) > 0; }
+        function syncSummary(data) {
+            const a = data.nc_assignments || [], md = data.nc_meetingEditorData || {};
+            let stu = 0;
+            Object.values(md).forEach(w => { if (!w || typeof w !== 'object') return; if ((w.bibleReadingName || '').trim()) stu++; (w.ministryParts || []).forEach(p => { if ((p.name || '').trim()) stu++; }); });
+            const last = a.map(x => x.date).filter(Boolean).sort().pop();
+            return `${a.length} assignments · ${stu} student names · ${(data.nc_people || []).length} in roster` + (last ? ` · latest week ${shortDate(last)}` : '');
+        }
+        function syncApplyRemote(file) {
+            syncSuppress++;
+            try {
+                SYNC_KEYS.forEach(k => { if (k in file.data) localStorage.setItem(k, JSON.stringify(file.data[k])); else localStorage.removeItem(k); });
+                loadData();
+                loadMeetingEditorData();
+                undoStack = [];
+                render();
+            } finally { syncSuppress--; }
+        }
+        function syncIsEditing() {
+            const a = document.activeElement;
+            if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName || '') && !(a.closest && a.closest('.sync-modal'))) return true;
+            return [...document.querySelectorAll('.fixed.inset-0')].some(m => m.classList && !m.classList.contains('hidden') && m.id !== 'syncModal');
+        }
+        async function syncBackupCopy(file, label) {
+            const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23);
+            const name = `conflicts/${ts} ${String(label || 'copy').replace(/[^\w -]+/g, '')}.json`;
+            const r = await ghPut(name, JSON.stringify(file, null, 1), null, `Saved copy (${label}) before choosing which data to keep`);
+            if (!r.ok) throw ghError(r, 'save copy');
+            return name;
+        }
+
+        // ---- ang mismong sync ----
+        // mode: 'push' (may binago) | 'pull' (tingnan kung may bago) | 'manual'
+        async function syncRun(mode) {
+            if (!syncReady()) return;
+            if (syncState.paused && mode !== 'manual') return;
+            if (syncBusy) { syncAgain = syncAgain === 'manual' ? 'manual' : mode; return; }
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) { syncSetStatus('offline'); return; }
+            syncBusy = true;
+            clearTimeout(syncTimer);
+            syncSetStatus('busy');
+            try {
+                // diretsong upload kapag alam ang huling bersyon (kung may nauna, babagsak ito at titingnan muna)
+                if (mode === 'push' && syncState.dirty && syncState.sha) {
+                    if (await syncPushNow(syncState.sha)) return;
+                }
+                syncLastPull = Date.now();
+                const r = await ghGetData();
+                const local = syncCollect();
+                if (!r.exists) {
+                    if (syncHasData(local)) { await syncPushNow(null, r.emptyRepo); }
+                    else syncSetStatus('ok', 'Connected. Nothing to upload yet.');
+                    return;
+                }
+                const sameData = syncHash(local) === syncHash(r.file.data);
+                if (r.sha === syncState.sha || sameData) {
+                    syncState.sha = r.sha;
+                    if (sameData) { syncState.dirty = false; syncState.lastSync = new Date().toISOString(); syncSaveState(); syncSetStatus('ok'); return; }
+                    syncSaveState();
+                    if (syncState.dirty) { await syncPushNow(r.sha); } else { syncSetStatus('ok'); }
+                    return;
+                }
+                // may bagong data sa GitHub
+                const firstTime = !syncState.sha;
+                if (!firstTime && !syncState.dirty) {
+                    if (mode !== 'manual' && syncIsEditing()) { syncSetStatus('pending', 'New data on GitHub — it will load when you finish editing.'); return; }
+                    syncApplyRemote(r.file);
+                    Object.assign(syncState, { sha: r.sha, dirty: false, lastSync: new Date().toISOString(), lastFrom: r.file.device || '' });
+                    syncSaveState();
+                    syncSetStatus('ok', `Updated with changes from ${r.file.device || 'another device'}`);
+                    return;
+                }
+                if (firstTime && !syncHasData(local)) {
+                    syncApplyRemote(r.file);
+                    Object.assign(syncState, { sha: r.sha, dirty: false, lastSync: new Date().toISOString(), lastFrom: r.file.device || '' });
+                    syncSaveState(); syncSetStatus('ok', 'Loaded the data from GitHub');
+                    return;
+                }
+                const choice = await syncAskWhich(firstTime, local, r.file);
+                if (choice === 'remote') {
+                    const kept = await syncBackupCopy(syncFileFrom(local), `${(syncCfg.device || 'this device')} (not kept)`);
+                    syncApplyRemote(r.file);
+                    Object.assign(syncState, { sha: r.sha, dirty: false, paused: false, lastSync: new Date().toISOString(), lastFrom: r.file.device || '' });
+                    syncSaveState();
+                    syncSetStatus('ok', `Using the GitHub data. This device's old data was saved to ${kept} in the repo.`);
+                    appToast(`☁ Using the data from GitHub (${r.file.device || 'other device'}).\nThis device's previous data was saved in the repo as "${kept}".`, 'ok', 15000);
+                } else if (choice === 'local') {
+                    const kept = await syncBackupCopy(r.file, `${r.file.device || 'GitHub'} (not kept)`);
+                    syncState.paused = false; syncState.dirty = true; syncSaveState();
+                    await syncPushNow(r.sha);
+                    appToast(`☁ Uploaded this device's data to GitHub.\nThe data that was on GitHub was saved in the repo as "${kept}".`, 'ok', 15000);
+                } else {
+                    syncState.paused = true; syncSaveState(); syncSetStatus('paused');
+                }
+            } catch (e) {
+                if (e instanceof TypeError || (typeof navigator !== 'undefined' && navigator.onLine === false)) syncSetStatus('offline');
+                else syncSetStatus('error', e.message || String(e));
+            } finally {
+                syncBusy = false;
+                const again = syncAgain; syncAgain = null;
+                if (again) setTimeout(() => syncRun(again), 300);
+                else if (syncState.dirty && !syncState.paused && syncStatusNow.kind !== 'error' && syncStatusNow.kind !== 'offline') { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncRun('push'), SYNC_PUSH_DELAY); }
+            }
+        }
+        // true = na-upload; false = may mas bagong bersyon sa GitHub (titingnan muna)
+        async function syncPushNow(sha, emptyRepo) {
+            const gen = syncGen;
+            const data = syncCollect();
+            const r = await ghPut(syncCfg.path || 'data.json', JSON.stringify(syncFileFrom(data), null, 1), sha,
+                `Update from ${syncCfg.device || 'device'} — ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })}`, !!emptyRepo);
+            if (r.status === 409 || r.status === 422) return false;
+            if (!r.ok) throw ghError(r, 'save');
+            syncState.sha = r.json && r.json.content ? r.json.content.sha : null;
+            if (gen === syncGen) syncState.dirty = false;
+            syncState.lastSync = new Date().toISOString();
+            syncSaveState();
+            syncSetStatus(syncState.dirty ? 'pending' : 'ok');
+            return true;
+        }
+
+        // ---- tanong: aling data ang itatago (sariling window, hindi pop-up ng browser) ----
+        function syncAskWhich(firstTime, local, remoteFile) {
+            return new Promise(resolve => {
+                document.getElementById('syncChoice')?.remove();
+                const when = remoteFile.savedAt ? new Date(remoteFile.savedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+                const box = document.createElement('div');
+                box.id = 'syncChoice';
+                box.className = 'sync-overlay';
+                box.innerHTML = `<div class="sync-modal sync-choice">
+                    <h3>${firstTime ? '☁ GitHub already has data' : '☁ Both devices changed the data'}</h3>
+                    <p>${firstTime ? 'This device also has data. Which one should both devices use from now on?'
+                        : 'This device has changes that are not on GitHub yet, and GitHub has newer changes from another device. Which one should be kept?'}</p>
+                    <div class="sync-opt"><b>This device${syncCfg.device ? ` (${escHtml(syncCfg.device)})` : ''}</b><span>${escHtml(syncSummary(local))}</span></div>
+                    <div class="sync-opt"><b>GitHub${remoteFile.device ? ` — from ${escHtml(remoteFile.device)}` : ''}${when ? `, ${escHtml(when)}` : ''}</b><span>${escHtml(syncSummary(remoteFile.data))}</span></div>
+                    <p class="sync-muted">The one you don't choose is saved in the repo's <b>conflicts</b> folder, so nothing is lost.</p>
+                    <div class="sync-btns">
+                        <button class="btn-primary" data-v="remote">Use GitHub data</button>
+                        <button class="btn-secondary" data-v="local">Keep this device's data</button>
+                        <button class="btn-secondary" data-v="later">Decide later</button>
+                    </div></div>`;
+                box.querySelectorAll('button[data-v]').forEach(b => b.onclick = () => { box.remove(); resolve(b.dataset.v); });
+                document.body.appendChild(box);
+            });
+        }
+
+        // ---- settings window ----
+        function openSyncPanel() {
+            document.getElementById('syncModal')?.remove();
+            const c = syncCfg || { repo: '', branch: 'main', path: 'data.json', token: '', device: syncGuessDevice() };
+            const box = document.createElement('div');
+            box.id = 'syncModal';
+            box.className = 'sync-overlay';
+            const st = syncStatusNow;
+            box.innerHTML = `<div class="sync-modal">
+                <div class="sync-head"><h3>☁ GitHub Sync</h3><button class="sync-x" title="Close">✕</button></div>
+                <p class="sync-muted">Keeps the tracker data the same on your laptop and tablet. Uses a <b>private</b> GitHub repo (only the data — not the app).</p>
+                ${syncReady() ? `<div class="sync-now sync-${st.kind}">${escHtml(document.getElementById('syncStatus')?.textContent || '')}${st.text ? ' — ' + escHtml(st.text) : ''}</div>` : ''}
+                <label>Data repo (owner/name)<input id="syncRepo" type="text" placeholder="yourname/pansol-data" value="${escHtml(c.repo || '')}"></label>
+                <div class="sync-row">
+                    <label>Branch<input id="syncBranch" type="text" value="${escHtml(c.branch || 'main')}"></label>
+                    <label>This device's name<input id="syncDevice" type="text" placeholder="Laptop / Tablet" value="${escHtml(c.device || '')}"></label>
+                </div>
+                <label>Token<input id="syncToken" type="password" placeholder="github_pat_…" value="${escHtml(c.token || '')}" autocomplete="off"></label>
+                <details class="sync-help"><summary>How to make the repo and token (once)</summary>
+                    <ol>
+                        <li>On github.com: <b>New repository</b> → name it e.g. <i>pansol-data</i> → choose <b>Private</b> → Create.</li>
+                        <li>Profile picture → <b>Settings</b> → <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b> → <b>Generate new token</b>.</li>
+                        <li>Expiration: up to 1 year. <b>Repository access</b>: <i>Only select repositories</i> → pansol-data.</li>
+                        <li><b>Permissions</b> → Repository permissions → <b>Contents: Read and write</b>. Generate, then copy the token.</li>
+                        <li>Paste it here on <b>each</b> device (laptop and tablet). The token stays on this device only.</li>
+                    </ol></details>
+                <div class="sync-btns">
+                    <button class="btn-primary" id="syncConnectBtn">${syncReady() ? 'Save & sync now' : 'Connect & sync'}</button>
+                    ${syncReady() ? '<button class="btn-secondary" id="syncDisconnectBtn">Disconnect this device</button>' : ''}
+                </div>
+                <div id="syncMsg" class="sync-msg"></div></div>`;
+            document.body.appendChild(box);
+            box.querySelector('.sync-x').onclick = () => box.remove();
+            box.querySelector('#syncConnectBtn').onclick = () => syncConnect();
+            const dc = box.querySelector('#syncDisconnectBtn');
+            if (dc) dc.onclick = () => {
+                syncCfg = null; syncState = {}; syncSaveCfg(); localStorage.removeItem('nc_syncState'); clearTimeout(syncTimer);
+                syncSetStatus('off'); box.remove();
+                appToast('This device is no longer synced. Its data stays on this device.', 'info', 10000);
+            };
+        }
+        async function syncConnect() {
+            const v = id => (document.getElementById(id)?.value || '').trim();
+            const msg = t => { const m = document.getElementById('syncMsg'); if (m) m.textContent = t; };
+            const repo = v('syncRepo').replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+            if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { msg('Type the repo as owner/name, e.g. yourname/pansol-data'); return; }
+            const token = v('syncToken');
+            if (!token) { msg('Paste the token first.'); return; }
+            const prev = syncCfg;
+            const changedRepo = !prev || prev.repo !== repo || (prev.branch || 'main') !== (v('syncBranch') || 'main');
+            syncCfg = { repo, branch: v('syncBranch') || 'main', path: (prev && prev.path) || 'data.json', token, device: v('syncDevice') || syncGuessDevice() };
+            msg('Checking the repo…');
+            try {
+                const r = await ghFetch('GET', `https://api.github.com/repos/${repo}`);
+                if (!r.ok) throw ghError(r, 'repo');
+                if (r.json && r.json.private === false) { syncCfg = prev; msg('⚠ This repo is PUBLIC — anyone could see the names. Make it Private on GitHub (Settings → Danger Zone → Change visibility), then try again.'); return; }
+                if (r.json && r.json.permissions && r.json.permissions.push === false) throw new Error('The token can read but not write. Give it "Contents: Read and write".');
+            } catch (e) {
+                syncCfg = prev;
+                msg(e instanceof TypeError ? '⚠ Could not reach GitHub. Check the internet connection.' : '⚠ ' + (e.message || e));
+                return;
+            }
+            if (changedRepo) syncState = {};
+            syncState.paused = false;
+            syncSaveCfg(); syncSaveState();
+            // v73: manatiling bukas ang window hanggang gumana ang unang sync; kapag may error, dito ipapakita
+            const btn = document.getElementById('syncConnectBtn');
+            if (btn) btn.disabled = true;
+            msg('Syncing with GitHub…');
+            await syncRun('manual');
+            if (btn) btn.disabled = false;
+            if (syncStatusNow.kind === 'ok') {
+                document.getElementById('syncModal')?.remove();
+                appToast('☁ GitHub sync is on for this device.', 'ok', 8000);
+            } else if (syncStatusNow.kind === 'paused') {
+                document.getElementById('syncModal')?.remove();
+            } else {
+                msg('⚠ ' + (syncStatusNow.text || (syncStatusNow.kind === 'offline' ? 'No internet — check the connection and try again.' : 'Sync did not finish.')) +
+                    '\nFix the repo or token above, then click the button again.');
+            }
+        }
+
+        function syncInit() {
+            syncLoad();
+            const ver = document.getElementById('appVersion');
+            if (ver && !document.getElementById('syncStatus') && ver.parentNode && ver.insertAdjacentElement) {
+                const el = document.createElement('span');
+                el.id = 'syncStatus';
+                // v73: kapag may error, buksan ang settings (makikita ang dahilan at maaayos ang repo/token)
+                el.onclick = () => {
+                    if (syncReady() && (syncState.paused || syncStatusNow.kind === 'offline' || syncStatusNow.kind === 'pending')) syncRun('manual');
+                    else openSyncPanel();
+                };
+                el.oncontextmenu = e => { e.preventDefault(); openSyncPanel(); };
+                ver.insertAdjacentElement('afterend', el);
+            }
+            syncSuppress = 0;
+            if (!syncReady()) { syncSetStatus('off'); return; }
+            syncSetStatus(syncState.paused ? 'paused' : syncState.dirty ? 'pending' : 'ok');
+            syncRun('pull');
+            document.addEventListener('visibilitychange', () => {
+                if (!syncReady()) return;
+                if (document.visibilityState === 'visible') { if (Date.now() - syncLastPull > 15000) syncRun('pull'); }
+                else if (syncState.dirty) syncRun('push');
+            });
+            window.addEventListener('online', () => { if (syncReady()) syncRun(syncState.dirty ? 'push' : 'pull'); });
+            window.addEventListener('offline', () => { if (syncReady()) syncSetStatus('offline'); });
+            setInterval(() => { if (syncReady() && document.visibilityState === 'visible' && !syncState.dirty) syncRun('pull'); }, SYNC_POLL_MS);
         }
 
         // Initialize on load

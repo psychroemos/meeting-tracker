@@ -67,7 +67,7 @@
         }
 
         // Initialize
-        const APP_VERSION = 'v73';
+        const APP_VERSION = 'v79'; // laging kapareho ng CACHE_NAME sa sw.js
         function init() {
             const vEl = document.getElementById('appVersion'); if (vEl) vEl.textContent = APP_VERSION;
             loadData();
@@ -6487,12 +6487,25 @@ function removePerson(id) {
         function gridChip(code, bg, fg, cls, title) {
             return `<span class="gchip ${cls || ''}" style="background:${bg};color:${fg}" title="${escHtml(title || '')}">${code}</span>`;
         }
+        // v78: pinindot na legend → palitan ang bahaging ia-assign (kapareho ng pagpili sa dropdown)
+        function pickGridType(i) {
+            const t = ASSIGNMENT_TYPES[i];
+            const sel = document.getElementById('gridAssignmentType');
+            if (!t || !sel) return;
+            if (sel.value === t) return;
+            sel.value = t;
+            renderGrid();
+        }
         function renderGridLegend(selectedType) {
             let h = '';
-            ASSIGNMENT_TYPES.forEach(t => {
+            // v78: ang walong bahagi (kapareho ng Assignment dropdown) ay pindutan — pindutin para iyon ang i-assign
+            ASSIGNMENT_TYPES.forEach((t, i) => {
                 const st = gridTypeStyle(t);
-                h += `<span class="gl-item${t === selectedType ? ' gl-sel' : ''}">${gridChip(st.code, st.bg, st.fg)}${escHtml(typeLabel(t))}</span>`;
+                const on = t === selectedType;
+                h += `<button type="button" class="gl-item gl-pick${on ? ' gl-sel' : ''}" onclick="pickGridType(${i})" aria-pressed="${on}" ` +
+                    `title="${on ? 'Now assigning' : 'Click to assign'} ${escHtml(typeLabel(t))}" style="--gl-tint:${st.trail}">${gridChip(st.code, st.bg, st.fg)}${escHtml(typeLabel(t))}</button>`;
             });
+            h += `<span class="gl-break"></span>`;
             [['BR', 'Bible Reading'], ['ST', 'Student part'], ['AS', 'Assistant'], ['DS', 'Discussion']].forEach(([c, l]) => {
                 h += `<span class="gl-item">${gridChip(c, GRID_STU_STYLE.bg, GRID_STU_STYLE.fg, 'gchip-stu')}${l} <span class="gl-dim">(Students tab)</span></span>`;
             });

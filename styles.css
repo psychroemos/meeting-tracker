@@ -313,6 +313,12 @@
 .grid-legend-v14 { display:flex; flex-wrap:wrap; gap:8px 16px; font-size:12px; color:#374151; margin-bottom:10px; }
 .gl-item { display:inline-flex; align-items:center; gap:6px; }
 .gl-item.gl-sel { font-weight:700; text-decoration:underline; text-underline-offset:3px; }
+/* v78: clickable na legend para sa walong bahagi */
+.gl-pick { font:inherit; color:inherit; background:transparent; border:1px solid transparent; border-radius:999px; padding:3px 10px 3px 4px; cursor:pointer; transition:background .12s, border-color .12s; }
+.gl-pick:hover { background:var(--gl-tint, #f3f4f6); border-color:#d1d5db; }
+.gl-pick:focus-visible { outline:2px solid #2563eb; outline-offset:1px; }
+.gl-pick.gl-sel { background:var(--gl-tint, #eef2ff); border-color:#374151; text-decoration:none; box-shadow:0 1px 2px rgba(0,0,0,.12); }
+.gl-break { flex-basis:100%; height:0; }
 .gl-dim { color:#9ca3af; }
 .gl-box { display:inline-flex; align-items:center; justify-content:center; width:22px; height:16px; border-radius:4px; border:1px solid #e5e7eb; font-size:10px; background:#fff; }
 .gl-box.gl-now { background:#DBEAFE; border-color:#93C5FD; }

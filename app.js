@@ -396,7 +396,7 @@
         }
 
         function isSelectableForAssignment(brother) {
-            return !!brother && brother.isSelectable !== false;
+            return !!brother && brother.isSelectable !== false && !brother.departed; // v76: lumipat na → hindi na mapipili
         }
 
         // Add: compute smart suggestions for a date+type used by the Assign modal
@@ -539,9 +539,17 @@
 
 
         // Remove brother
-        function removeBrother(id) {
-            if (!confirm('Are you sure you want to remove this brother? All assignments will be deleted.')) return;
-            brothers = brothers.filter(b => b.id !== id);
+function removeBrother(id) {
+            const b = brothers.find(x => x.id === id);
+            if (!b) return;
+            const p = findRosterPersonForBrother(b);
+            const today = manilaTodayISO();
+            const hasPast = assignments.some(a => a.brotherId === id && meetingISO(a.date) < today) ||
+                sundayAssignments.some(a => a.brotherId === id && a.date < today);
+            // v76: may nagampanan na o nasa Roster → pareho sa pag-alis sa Roster (nananatili ang nakaraan)
+            if (hasPast || p) { moveAwayEverywhere(p ? p.id : null, id); return; }
+            if (!confirm(`Delete ${b.name}?\n\nHe has no past parts, so he is removed completely (including any upcoming ones).`)) return;
+            brothers = brothers.filter(x => x.id !== id);
             assignments = assignments.filter(a => a.brotherId !== id);
             sundayAssignments = sundayAssignments.filter(a => a.brotherId !== id);
             delete brotherEligibility[id];
@@ -585,10 +593,21 @@
                 return;
             }
 
-            const sortedBrothers = [...brothers].sort((a, b) => a.name.localeCompare(b.name));
+            const sortedBrothers = brothers.filter(b => !b.departed).sort((a, b) => a.name.localeCompare(b.name)); // v77: nakatago ang lumipat
             let html = '<div class="space-y-3">';
 
             sortedBrothers.forEach(brother => {
+                // v76: lumipat na — maikling hilera lang, may ↩ Restore
+                if (brother.departed) {
+                    const e = movedArchive().find(x => x.brotherId === brother.id);
+                    const past = assignments.filter(a => a.brotherId === brother.id).length;
+                    html += `<div class="rounded-xl border border-gray-200 p-3 bg-gray-50 opacity-80"><div class="flex items-center justify-between gap-3">
+                        <div><div class="font-semibold text-gray-500">${escHtml(brother.name)}</div>
+                        <div class="text-xs text-gray-500">Moved to another congregation on ${shortDate(brother.departed)} • ${past} past part(s) kept</div></div>
+                        ${e ? `<button onclick="restoreMovedAway('${e.id}')" class="px-3 py-2 rounded-lg text-sm font-semibold bg-gray-200 text-gray-700">↩ Restore</button>` : ''}
+                    </div></div>`;
+                    return;
+                }
                 const selected = isSelectableForAssignment(brother);
                 const elig = brotherEligibility[brother.id] || {};
                 const eligibleCount = ASSIGNMENT_TYPES.filter(t => elig[t] !== false && !(requiresElder(null, t) && getBrotherCategory(brother) !== 'Elder') && categoryAllowsType(brother, t) && !(t === 'CBS Reader' && getBrotherCategory(brother) === 'Elder')).length;
@@ -933,7 +952,7 @@
         }
 
         function startAutoAssign() {
-            if (brothers.length === 0) { alert('No brothers yet. Import the Masterlist in the Students tab, or add them in Manage Selection.'); return; }
+            if (brothers.length === 0) { alert('No brothers yet. Add Elders/MS in the Students tab Roster, or in Manage Selection.'); return; }
             const range = getAutoRange('grid');
             const monthNames = ['', 'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -1227,11 +1246,13 @@
             const todayStr = `${phTime.getFullYear()}-${String(phTime.getMonth() + 1).padStart(2, '0')}-${String(phTime.getDate()).padStart(2, '0')}`;
 
             // Body: one row per brother
-            const sortedBrothers = [...brothers].sort((a, b) => {
-                const aCategory = getBrotherCategory(a);
-                const bCategory = getBrotherCategory(b);
-                const aOrder = BROTHER_CATEGORIES.indexOf(aCategory);
-                const bOrder = BROTHER_CATEGORIES.indexOf(bCategory);
+            // v76: ang lumipat na ay nasa huling grupo, at lumalabas lang kung may nagampanan siya sa mga buwang nakikita
+            const gridGroupOf = b => b.departed ? 'Moved' : getBrotherCategory(b);
+            const sortedBrothers = [...brothers]
+                .filter(b => !b.departed) // v77: nakatago na ang mga lumipat ng kongregasyon
+                .sort((a, b) => {
+                const aOrder = a.departed ? 99 : BROTHER_CATEGORIES.indexOf(getBrotherCategory(a));
+                const bOrder = b.departed ? 99 : BROTHER_CATEGORIES.indexOf(getBrotherCategory(b));
 
                 if (aOrder !== bOrder) return aOrder - bOrder;
                 return a.name.localeCompare(b.name);
@@ -1242,16 +1263,17 @@
                 : sortedBrothers;
 
             html += '<tbody>';
-            const GROUP_LABEL = { Elder: 'ELDERS', MS: 'MINISTERIAL SERVANTS', Brother: 'BROTHERS — CBS Reader only' };
+            const GROUP_LABEL = { Elder: 'ELDERS', MS: 'MINISTERIAL SERVANTS', Brother: 'BROTHERS — CBS Reader only', Moved: 'MOVED TO ANOTHER CONGREGATION — past parts only' };
             const BADGE = { Elder: ['E', 'gb-e'], MS: ['MS', 'gb-ms'], Brother: ['B', 'gb-b'] };
             let lastGroup = null;
             filteredBrothers.forEach((brother, rowIdx) => {
                 const rowClass = getBrotherRowClass(brother, rowIdx);
                 const cat = getBrotherCategory(brother);
-                if (cat !== lastGroup) {
-                    lastGroup = cat;
-                    const n = filteredBrothers.filter(b => getBrotherCategory(b) === cat).length;
-                    html += `<tr class="grid-group"><td class="name-cell">${GROUP_LABEL[cat] || escHtml(cat || 'OTHER')} <span class="gg-n">${n}</span></td><td colspan="${totalWeeks + 1}"></td></tr>`;
+                const grp = gridGroupOf(brother);
+                if (grp !== lastGroup) {
+                    lastGroup = grp;
+                    const n = filteredBrothers.filter(b => gridGroupOf(b) === grp).length;
+                    html += `<tr class="grid-group"><td class="name-cell">${GROUP_LABEL[grp] || escHtml(grp || 'OTHER')} <span class="gg-n">${n}</span></td><td colspan="${totalWeeks + 1}"></td></tr>`;
                 }
                 const [bLbl, bCls] = BADGE[cat] || ['?', 'gb-b'];
                 // Lahat ng petsang may bahagi (grid + Students tab) — para sa pulang singsing at Total
@@ -1284,10 +1306,15 @@
                 const elderOnlyRow = broOnlyRow || readerRow || (requiresElder(null, selectedType) && getBrotherCategory(brother) !== 'Elder');
                 const lockTag = broOnlyRow ? 'CBS Reader only' : readerRow ? 'MS & Brothers only' : 'elder only';
                 const lockTitle = broOnlyRow ? 'Brothers (not Elder/MS): CBS Reader only' : readerRow ? 'CBS Reader goes to ministerial servants and brothers' : 'S-38: elder only for this assignment';
-                html += `<tr class="${elderOnlyRow ? 'row-elder-only' : ''}"><td class="name-cell ${rowClass}" ${elderOnlyRow ? `title="${lockTitle}"` : ''}><span class="gbadge ${bCls}">${bLbl}</span>${brother.name}${loadTags(brother)}${countBadge}${elderOnlyRow ? `<span class="elder-only-tag">${lockTag}</span>` : ''}</td>`;
+                html += `<tr class="${elderOnlyRow ? 'row-elder-only' : ''}"><td class="name-cell ${rowClass}" ${elderOnlyRow ? `title="${lockTitle}"` : ''}><span class="gbadge ${bCls}">${bLbl}</span>${brother.name}${brother.departed ? `<span class="elder-only-tag" title="Moved to another congregation">moved ${shortDate(brother.departed)}</span>` : ''}${loadTags(brother)}${countBadge}${elderOnlyRow ? `<span class="elder-only-tag">${lockTag}</span>` : ''}</td>`;
                 
                 for (const { key: m } of gridMonthsList) {
                     thursdaysByMonth[m].forEach(dateStr => {
+                        // v76: mula sa araw ng paglipat — hindi na mapipindot
+                        if (isDepartedOn(brother, dateStr)) {
+                            html += `<td class="week-cell no-mtg" style="cursor:not-allowed;opacity:.55" title="${escHtml(brother.name)} moved to another congregation on ${shortDate(brother.departed)}"></td>`;
+                            return;
+                        }
                         // Find ANY assignment for this brother on this date
                         const assignmentOnDate = assignments.find(a => 
                             a.date === dateStr && 
@@ -1343,6 +1370,8 @@
 
         // Toggle assignment from grid cell click
         function toggleGridAssignment(date, type, brotherId) {
+            const _b = brothers.find(x => x.id === brotherId);
+            if (isDepartedOn(_b, date)) { alert(`${_b.name} moved to another congregation on ${shortDate(_b.departed)}. Pick another brother for this week.`); return; }
             pushAssignmentUndoState();
             const existingIndex = assignments.findIndex(a => 
                 a.date === date && a.type === type && a.brotherId === brotherId
@@ -1823,7 +1852,7 @@
                 const trailBg = trailColors[type] || 'F9FAFB';
 
 
-                let sheetBrothers = brothers.filter(b => isSelectableForAssignment(b) && brotherEligibility[b.id]?.[type] !== false &&
+                let sheetBrothers = brothers.filter(b => !b.departed).filter(b => isSelectableForAssignment(b) && brotherEligibility[b.id]?.[type] !== false &&
                     ((!(requiresElder(null, type) && getBrotherCategory(b) !== 'Elder') && categoryAllowsType(b, type) && !(type === 'CBS Reader' && getBrotherCategory(b) === 'Elder')) || typeAssignments.some(a => a.brotherId === b.id)));
 
                 // Build data array
@@ -1917,7 +1946,7 @@
             summaryData.push(summaryHeader);
             
             // Brother rows
-            const sortedBrothers = [...brothers].sort((a, b) => brotherPrivRank(a) - brotherPrivRank(b) || a.name.localeCompare(b.name));
+            const sortedBrothers = brothers.filter(b => !b.departed).sort((a, b) => brotherPrivRank(a) - brotherPrivRank(b) || a.name.localeCompare(b.name));
             sortedBrothers.forEach((brother, idx) => {
                 const row = [];
                 const rowBg = idx % 2 === 0 ? 'FFFFFF' : 'F9FAFB';
@@ -3257,6 +3286,47 @@ function wbWeekToThursday(label, ctx) {
 
         let studentSettings = { includeElders: false };
         let rosterFilter = { search: '', missingGenderOnly: false };
+        // v75: pag-sort ng roster — default ay alphabetical ayon sa first name; naaalala ang pinili
+        const ROSTER_SORTS = { first: 'First name', last: 'Last name', role: 'Role', gender: 'Brother/Sister' };
+        let rosterSort = (() => {
+            try {
+                const s = JSON.parse(localStorage.getItem('nc_rosterSort') || 'null');
+                if (s && ROSTER_SORTS[s.key]) return { key: s.key, dir: s.dir === 'desc' ? 'desc' : 'asc' };
+            } catch (e) { /* ignore */ }
+            return { key: 'first', dir: 'asc' };
+        })();
+        function saveRosterSort() { localStorage.setItem('nc_rosterSort', JSON.stringify(rosterSort)); }
+        // pindot sa column header: parehong column → baligtarin (A→Z / Z→A); ibang column → A→Z
+        function setRosterSort(key) {
+            if (!ROSTER_SORTS[key]) return;
+            rosterSort = rosterSort.key === key ? { key, dir: rosterSort.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' };
+            saveRosterSort();
+            renderStudentsView();
+        }
+        function setRosterSortKey(key) {
+            if (!ROSTER_SORTS[key]) return;
+            rosterSort = { key, dir: rosterSort.dir };
+            saveRosterSort();
+            renderStudentsView();
+        }
+        function toggleRosterSortDir() {
+            rosterSort = { key: rosterSort.key, dir: rosterSort.dir === 'asc' ? 'desc' : 'asc' };
+            saveRosterSort();
+            renderStudentsView();
+        }
+        function rosterCompare(a, b) {
+            const cmp = (x, y) => String(x || '').localeCompare(String(y || ''), 'en', { sensitivity: 'base' });
+            const byFirst = cmp(a.first, b.first) || cmp(a.last, b.last);
+            const byLast = cmp(a.last, b.last) || cmp(a.first, b.first);
+            const gOrder = g => (g === 'Brother' ? 0 : g === 'Sister' ? 1 : 2);
+            let r;
+            if (rosterSort.key === 'last') r = byLast;
+            else if (rosterSort.key === 'role') r = (PERSON_ATAS.indexOf(a.atas) - PERSON_ATAS.indexOf(b.atas)) || byFirst;
+            else if (rosterSort.key === 'gender') r = (gOrder(a.gender) - gOrder(b.gender)) || byFirst;
+            else r = byFirst;
+            return rosterSort.dir === 'desc' ? -r : r;
+        }
+        function sortedRoster(list) { return [...list].sort(rosterCompare); }
         let rosterOpen = false;
 
         function saveStudentSettings() { localStorage.setItem('nc_studentSettings', JSON.stringify(studentSettings)); syncMarkDirty(); }
@@ -3620,6 +3690,7 @@ function wbWeekToThursday(label, ctx) {
                 const name = personName(p);
                 const existing = brothers.find(b => normalizeBrotherName(b.name) === normalizeBrotherName(name));
                 if (existing) {
+                    if (existing.departed) { existing.isSelectable = existing.departedPrevSelectable !== false; delete existing.departed; delete existing.departedPrevSelectable; updated++; } // v76: bumalik
                     if (existing.category !== p.atas) { existing.category = p.atas; updated++; }
                 } else {
                     const newId = `brother-${Date.now()}-${Math.random()}`;
@@ -3720,6 +3791,174 @@ function wbWeekToThursday(label, ctx) {
             reader.readAsArrayBuffer(file);
         }
 
+
+        // v75: i-export ang buong roster bilang Excel (sa backups folder), ayon sa kasalukuyang sort
+        async function exportRoster() {
+            if (!people.length) { alert('The roster is empty.'); return; }
+            if (typeof XLSX === 'undefined') { alert('The Excel library did not load. Please refresh the page.'); return; }
+            const hist = buildStudentHistory();
+            const today = manilaTodayISO();
+            const list = sortedRoster(people);
+            const head = ['#', 'First Name', 'Last Name', 'Role', 'Pioneer', 'Brother/Sister', 'Active', 'Notes', 'Last part (as Student)', 'Last role'];
+            const data = [head.map(t => xlCell(t, { bg: '1E3A5F', fg: 'FFFFFF', b: 1, al: 'center' }))];
+            const roleBg = a => a === 'Elder' ? 'DBEAFE' : a === 'MS' ? 'CCFBF1' : a === 'Bible Student' ? 'FEF3C7' : null;
+            list.forEach((p, i) => {
+                const bg = i % 2 ? 'F9FAFB' : 'FFFFFF';
+                const off = p.active === false;
+                const fg = off ? '9CA3AF' : '111827';
+                const past = (hist[p.id] || []).filter(e => e.date <= today);
+                const ls = past.find(e => e.role === 'Estudyante');
+                const la = past[0];
+                const kind = e => STUDENT_KINDS[e.kind]?.short || e.kind;
+                data.push([
+                    xlCell(i + 1, { bg, fg, al: 'center' }),
+                    xlCell(p.first || '', { bg, fg, b: 1 }),
+                    xlCell(p.last || '', { bg, fg }),
+                    xlCell(p.atas || '', { bg: roleBg(p.atas) || bg, fg, al: 'center' }),
+                    xlCell(p.pioneer ? 'RP' : '', { bg, fg, al: 'center' }),
+                    xlCell(p.gender || '', { bg: p.gender ? bg : 'FEF2F2', fg, al: 'center' }),
+                    xlCell(off ? 'No' : 'Yes', { bg, fg, al: 'center' }),
+                    xlCell(p.notes || '', { bg, fg, wrap: true }),
+                    xlCell(ls ? `${kind(ls)} · ${xlDate(ls.date)}` : '', { bg, fg }),
+                    xlCell(la ? `${roleLabel(la.role)} · ${kind(la)} · ${xlDate(la.date)}` : '', { bg, fg })
+                ]);
+            });
+            const ws = XLSX.utils.aoa_to_sheet(data);
+            ws['!cols'] = [{ wch: 5 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 8 }, { wch: 14 }, { wch: 8 }, { wch: 30 }, { wch: 34 }, { wch: 40 }];
+            ws['!autofilter'] = { ref: `A1:J${data.length}` };
+            ws['!views'] = [{ state: 'frozen', ySplit: 1 }];
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'Roster');
+            const name = `new-cong-roster-${today}.xlsx`;
+            const bytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+            const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+            const where = await saveBackupJson(name, blob);
+            const counts = {};
+            people.forEach(p => { counts[p.atas || '—'] = (counts[p.atas || '—'] || 0) + 1; });
+            const summary = PERSON_ATAS.filter(a => counts[a]).map(a => `${a}: ${counts[a]}`).join(' · ');
+            alert((where === 'folder' ? `Roster saved to the "${lastSaveFolderName || BACKUP_SUBFOLDER}" folder!` : `Downloaded ${name}.`) +
+                `\n(${name})\n\n${people.length} people — ${summary}\nSorted by ${ROSTER_SORTS[rosterSort.key]} (${rosterSort.dir === 'asc' ? 'A→Z' : 'Z→A'}).`);
+        }
+
+
+        // ==================== v76: lumipat ng kongregasyon — iisang pag-alis para sa Roster, Assignments tab at Schedule Editor ====================
+        // Mula NGAYON (petsa ng pulong ≥ araw ng pag-alis): binabakante ang mga bahagi niya para mapalitan.
+        // BAGO ngayon: walang binabago — nananatili ang pangalan niya sa mga bahaging nagampanan na niya.
+        // Hindi binubura ang brother record (para lumabas pa rin ang pangalan sa mga nakaraang linggo); minamarkahan lang ng `departed`.
+        function movedArchive() { if (!Array.isArray(studentSettings.movedAway)) studentSettings.movedAway = []; return studentSettings.movedAway; }
+        function isDepartedOn(b, weekKey) { return !!(b && b.departed && meetingISO(weekKey) >= b.departed); }
+        function moveAwayPlan(personId, brotherId) {
+            const today = manilaTodayISO();
+            const p = personId ? getPerson(personId) : null;
+            const b = brotherId ? brothers.find(x => x.id === brotherId)
+                : (p ? brothers.find(x => !x.departed && normalizeBrotherName(x.name) === normalizeBrotherName(personName(p))) : null);
+            const nameKeys = new Set([p && personName(p), p && personLabel(p), p && `${p.last} ${p.first}`, b && b.name]
+                .filter(Boolean).map(n => normName(n)).filter(Boolean));
+            const isName = n => !!n && nameKeys.has(normName(n));
+            const isFutureWeek = k => meetingISO(k) >= today;
+            const clearedGrid = assignments.filter(a => b && a.brotherId === b.id && isFutureWeek(a.date));
+            const keptGrid = assignments.filter(a => b && a.brotherId === b.id && !isFutureWeek(a.date)).length;
+            const clearedSunday = sundayAssignments.filter(sa => b && sa.brotherId === b.id && sa.date >= today);
+            const stu = [];
+            let keptStu = 0;
+            Object.keys(meetingEditorData).forEach(key => {
+                const m = key.match(/^week_(\d{4}-\d{2}-\d{2})$/);
+                const md = meetingEditorData[key];
+                if (!m || !md || typeof md !== 'object') return;
+                const fut = isFutureWeek(m[1]);
+                const hit = (id, name) => (p && id === p.id) || isName(name);
+                const note = (what) => { if (fut) stu.push({ week: m[1], what }); else keptStu++; };
+                if (hit(md.bibleReadingId, md.bibleReadingName)) note('Bible Reading');
+                (md.ministryParts || []).forEach(pt => {
+                    if (hit(pt.studentId, pt.name)) note(titleText(pt.title) || 'Student part');
+                    if (hit(pt.assistantId, pt.assistant)) note(`${titleText(pt.title) || 'Student part'} (assistant)`);
+                });
+                (md.livingParts || []).forEach(pt => { if (isName(pt.name)) note(titleText(pt.title) || 'Living as Christians'); });
+                Object.keys(md).filter(f => /^pamumuhayName\d+$/.test(f)).forEach(f => { if (isName(md[f])) note('Living as Christians'); });
+            });
+            return { today, p, b, isName, isFutureWeek, clearedGrid, keptGrid, clearedSunday, stu, keptStu };
+        }
+        function applyMoveAway(plan) {
+            const { today, p, b, isName, isFutureWeek } = plan;
+            // 1. Schedule Editor / Students tab: bakante mula ngayon; ang nakaraan ay nananatili ang pangalan
+            Object.keys(meetingEditorData).forEach(key => {
+                const m = key.match(/^week_(\d{4}-\d{2}-\d{2})$/);
+                const md = meetingEditorData[key];
+                if (!m || !md || typeof md !== 'object') return;
+                const fut = isFutureWeek(m[1]);
+                const hit = (id, name) => (p && id === p.id) || isName(name);
+                if (hit(md.bibleReadingId, md.bibleReadingName)) { if (fut) md.bibleReadingName = ''; md.bibleReadingId = ''; }
+                (md.ministryParts || []).forEach(pt => {
+                    if (hit(pt.studentId, pt.name)) { if (fut) pt.name = ''; pt.studentId = ''; }
+                    if (hit(pt.assistantId, pt.assistant)) { if (fut) pt.assistant = ''; pt.assistantId = ''; }
+                });
+                if (fut) {
+                    (md.livingParts || []).forEach(pt => { if (isName(pt.name)) pt.name = ''; });
+                    Object.keys(md).filter(f => /^pamumuhayName\d+$/.test(f)).forEach(f => { if (isName(md[f])) md[f] = ''; });
+                }
+            });
+            // 2. Assignments tab + Sunday: alisin ang mga darating; ang mga nagampanan na ay nananatili
+            if (b) {
+                const gone = new Set(plan.clearedGrid.map(a => a.id));
+                assignments = assignments.filter(a => !gone.has(a.id));
+                const goneS = new Set(plan.clearedSunday.map(a => a.id));
+                sundayAssignments = sundayAssignments.filter(a => !goneS.has(a.id));
+                b.departedPrevSelectable = b.isSelectable !== false;
+                b.departed = today;
+                b.isSelectable = false;
+            }
+            // 3. Roster: alisin, pero itabi para maibalik (↩ Restore)
+            if (p) people = people.filter(x => x.id !== p.id);
+            movedArchive().push({ id: `moved-${Date.now()}`, date: today, name: p ? personLabel(p) : (b ? b.name : ''),
+                person: p ? { ...p } : null, brotherId: b ? b.id : '', cleared: plan.clearedGrid.length + plan.clearedSunday.length + plan.stu.length });
+            saveData();
+            saveMeetingEditorData();
+            saveStudentSettings();
+        }
+        function moveAwayMessage(plan) {
+            const name = plan.p ? personLabel(plan.p) : plan.b.name;
+            const up = [
+                ...plan.clearedGrid.map(a => ({ d: a.date, t: typeLabel(a.type) })),
+                ...plan.clearedSunday.map(a => ({ d: a.date, t: 'Weekend meeting' + (a.type ? ` — ${a.type}` : '') })),
+                ...plan.stu.map(s => ({ d: s.week, t: s.what }))
+            ].sort((x, y) => x.d.localeCompare(y.d));
+            const kept = plan.keptGrid + plan.keptStu;
+            return { name, up, kept,
+                list: up.slice(0, 12).map(u => `   • ${shortDate(u.d)} — ${u.t}`).join('\n') + (up.length > 12 ? `\n   …and ${up.length - 12} more` : '') };
+        }
+        function moveAwayEverywhere(personId, brotherId) {
+            const plan = moveAwayPlan(personId, brotherId);
+            if (!plan.p && !plan.b) return;
+            const msg = moveAwayMessage(plan);
+            const day = shortDate(plan.today);
+            if (!confirm(`Remove ${msg.name}? (moved to another congregation)\n\n` +
+                `From today (${day}) on — ${msg.up.length ? `${msg.up.length} upcoming part(s) will be cleared so you can reassign them:\n${msg.list}` : 'no upcoming parts to clear.'}\n\n` +
+                `Before today — ${msg.kept ? `${msg.kept} part(s) they already did stay as they are.` : 'nothing to keep.'}\n\n` +
+                `They will be removed from the Roster${plan.b ? ', the Assignments tab' : ''} and the pick lists.\n` +
+                `You can restore them later from "Moved away" in the Roster.\n\n` +
+                `Tip: if they are only away for a while, uncheck "Active" instead.`)) return;
+            applyMoveAway(plan);
+            render();
+            if (currentView === 'students') renderStudentsView();
+            alert(`${msg.name} removed.\n\n` +
+                (msg.up.length ? `${msg.up.length} upcoming part(s) are now empty — reassign them:\n${msg.list}\n\nRe-export the S-140 / S-89 for those weeks if they were already printed.` : 'No upcoming parts were affected.') +
+                (msg.kept ? `\n\n${msg.kept} past part(s) still show their name.` : ''));
+        }
+        function restoreMovedAway(archiveId) {
+            const arch = movedArchive();
+            const e = arch.find(x => x.id === archiveId);
+            if (!e) return;
+            if (!confirm(`Restore ${e.name}?\n\nThey come back to the Roster${e.brotherId ? ' and the Assignments tab' : ''}.\nThe upcoming parts that were cleared on ${shortDate(e.date)} are NOT put back — assign them again if needed.`)) return;
+            if (e.person && !people.some(p => p.id === e.person.id || normName(personName(p)) === normName(personName(e.person)))) people.push({ ...e.person });
+            const b = e.brotherId ? brothers.find(x => x.id === e.brotherId) : null;
+            if (b) { b.isSelectable = b.departedPrevSelectable !== false; delete b.departed; delete b.departedPrevSelectable; }
+            studentSettings.movedAway = arch.filter(x => x.id !== archiveId);
+            syncBrothersFromPeople();
+            saveData(); saveStudentSettings();
+            render();
+            if (currentView === 'students') renderStudentsView();
+        }
+
         // --- Render ---
         function renderStudentsView() {
             studentShuffleKey = null;
@@ -3732,8 +3971,8 @@ function wbWeekToThursday(label, ctx) {
 
             let html = '';
             html += `<div class="stu-toolbar">
-                <button onclick="document.getElementById('masterlistFileInput').click()" class="btn-secondary">📥 Import Masterlist (.xlsx)</button>
                 <button onclick="toggleRoster()" class="btn-secondary">👥 Roster (${people.length}) ${rosterOpen ? '▲' : '▼'}</button>
+                <button onclick="exportRoster()" class="btn-secondary" title="Save the whole roster as an Excel file (backups folder)">📤 Export Roster</button>
                 <span class="stu-divider"></span>
                 ${renderAutoRangeControls()}
                 <button onclick="startStudentAutoAssign()" class="btn-primary" title="Fill the empty student slots in the chosen months fairly">✨ Auto-Assign</button>
@@ -3743,7 +3982,9 @@ function wbWeekToThursday(label, ctx) {
                 <label class="stu-check"><input type="checkbox" ${studentSettings.includeElders ? 'checked' : ''} onchange="toggleIncludeElders(this.checked)"> Include elders in student parts</label>
             </div>`;
             if (people.length === 0) {
-                html += `<div class="stu-empty">The roster is empty. Click <b>📥 Import Masterlist</b> and choose <i>Publishers from Congregation.xlsx</i>.</div>`;
+                // v75: wala nang Masterlist import — idagdag ang mga tao sa Roster, o ibalik ang isang 💾 backup
+                html += `<div class="stu-empty">The roster is empty. Add people with <b>+ Add</b> below, or restore a 💾 backup.</div>`;
+                html += renderRosterPanel();
                 container.innerHTML = html;
                 return;
             }
@@ -3841,14 +4082,19 @@ function wbWeekToThursday(label, ctx) {
             const rows = people
                 .filter(p => !q || normName(`${p.last} ${p.first}`).includes(q) || normName(`${p.first} ${p.last}`).includes(q))
                 .filter(p => !rosterFilter.missingGenderOnly || !p.gender)
-                .sort((a, b) => PERSON_ATAS.indexOf(a.atas) - PERSON_ATAS.indexOf(b.atas) || personLabel(a).localeCompare(personLabel(b)));
+                .sort(rosterCompare);
+            const arrow = k => rosterSort.key === k ? (rosterSort.dir === 'asc' ? ' ▲' : ' ▼') : '';
+            const sortTh = (k, label) => `<th style="cursor:pointer;user-select:none" title="Sort by ${ROSTER_SORTS[k]} (click again to reverse)" onclick="setRosterSort('${k}')">${label}${arrow(k)}</th>`;
             let h = `<div class="stu-roster">
                 <div class="stu-roster-tools">
                     <input id="rosterSearch" type="text" placeholder="Search…" value="${escHtml(rosterFilter.search)}" oninput="updateRosterFilter('search', this.value)">
                     <label class="stu-check"><input type="checkbox" ${rosterFilter.missingGenderOnly ? 'checked' : ''} onchange="updateRosterFilter('missingGenderOnly', this.checked)"> Missing Brother/Sister only</label>
+                    <label class="stu-check">Sort by <select onchange="setRosterSortKey(this.value)">${Object.entries(ROSTER_SORTS).map(([k, l]) => `<option value="${k}" ${rosterSort.key === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+                    <button class="btn-secondary" onclick="toggleRosterSortDir()" title="Reverse the order">${rosterSort.dir === 'asc' ? 'A→Z' : 'Z→A'}</button>
+                    <button class="btn-secondary" onclick="exportRoster()" title="Save the whole roster as an Excel file (backups folder)">📤 Export Roster</button>
                 </div>
-                <div class="stu-roster-hint">Edits here are saved in the app. The next Masterlist import overwrites Role, RP and Notes with the file's values, so update the Masterlist file too.</div>
-                <table class="stu-table"><thead><tr><th>First Name</th><th>Last Name</th><th>Role</th><th>RP</th><th>Brother/Sister</th><th>Active</th><th>Last part (as Student)</th><th>Last role</th><th></th></tr></thead><tbody>`;
+                <div class="stu-roster-hint">Edits here are saved in the app and included in your 💾 backup. Use 📤 Export Roster for an Excel copy.</div>
+                <table class="stu-table"><thead><tr>${sortTh('first', 'First Name')}${sortTh('last', 'Last Name')}${sortTh('role', 'Role')}<th>RP</th>${sortTh('gender', 'Brother/Sister')}<th>Active</th><th>Last part (as Student)</th><th>Last role</th><th></th></tr></thead><tbody>`;
             rows.forEach(p => {
                 const all = (hist[p.id] || []).filter(e => e.date <= today);
                 const ls = all.find(e => e.role === 'Estudyante');
@@ -3866,7 +4112,7 @@ function wbWeekToThursday(label, ctx) {
                     <td><input type="checkbox" ${p.active !== false ? 'checked' : ''} onchange="setPersonActive('${p.id}', this.checked)"></td>
                     <td>${fmt(ls)}</td>
                     <td>${la ? `${escHtml(roleLabel(la.role))} · ${escHtml(STUDENT_KINDS[la.kind]?.short || la.kind)}` : '<span class="stu-muted">—</span>'}</td>
-                    <td class="stu-actions"><button class="stu-x" title="Edit name / notes" onclick="startPersonEdit('${p.id}')">✏️</button><button class="stu-x" title="Remove from roster" onclick="removePerson('${p.id}')">🗑</button></td></tr>`;
+                    <td class="stu-actions"><button class="stu-x" title="Edit name / notes" onclick="startPersonEdit('${p.id}')">✏️</button><button class="stu-x" title="Moved to another congregation — remove everywhere (upcoming parts become empty, past parts stay)" onclick="removePerson('${p.id}')">🗑</button></td></tr>`;
             });
             h += `</tbody></table>
                 <div class="stu-add">
@@ -3876,7 +4122,18 @@ function wbWeekToThursday(label, ctx) {
                     <label class="stu-check"><input type="checkbox" id="newPersonPioneer"> RP</label>
                     <input id="newPersonNotes" placeholder="Notes (optional)">
                     <button class="btn-secondary" onclick="addPersonManually()">+ Add</button>
-                </div></div>`;
+                </div>`;
+            // v76: mga lumipat ng kongregasyon — puwedeng ibalik
+            const moved = movedArchive();
+            if (moved.length) {
+                h += `<details class="stu-moved" style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Moved away (${moved.length})</summary>
+                    <table class="stu-table" style="margin-top:6px"><thead><tr><th>Name</th><th>Removed on</th><th>Upcoming parts cleared</th><th></th></tr></thead><tbody>` +
+                    [...moved].sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name)).map(e =>
+                        `<tr class="stu-inactive"><td>${escHtml(e.name)}</td><td>${shortDate(e.date)}</td><td>${e.cleared || 0}</td>
+                         <td><button class="btn-secondary" onclick="restoreMovedAway('${e.id}')">↩ Restore</button></td></tr>`).join('') +
+                    `</tbody></table></details>`;
+            }
+            h += `</div>`;
             return h;
         }
 
@@ -4681,26 +4938,9 @@ function wbWeekToThursday(label, ctx) {
             studentUndoSnapshots = [];
             renderStudentsView();
         }
-        function removePerson(id) {
-            const p = getPerson(id);
-            if (!p) return;
-            const isBro = p.atas === 'Elder' || p.atas === 'MS';
-            if (!confirm(`Remove ${personLabel(p)} from the roster?\n\n` +
-                `Their past and planned student parts keep the typed name, but no longer count in their history.` +
-                (isBro ? `\nThey stay in the Assignments grid — remove them there separately if needed.` : '') +
-                `\n\nTip: uncheck "Active" instead if they are only away for a while.`)) return;
-            people = people.filter(x => x.id !== id);
-            Object.values(meetingEditorData).forEach(md => {
-                if (!md || typeof md !== 'object') return;
-                if (md.bibleReadingId === id) md.bibleReadingId = '';
-                (md.ministryParts || []).forEach(pt => {
-                    if (pt.studentId === id) pt.studentId = '';
-                    if (pt.assistantId === id) pt.assistantId = '';
-                });
-            });
-            saveData();
-            saveMeetingEditorData();
-            renderStudentsView();
+function removePerson(id) {
+            // v76: iisang pag-alis sa Roster, Assignments tab at Schedule Editor (tingnan ang moveAwayEverywhere)
+            moveAwayEverywhere(id, null);
         }
 
         // --- Student auto-assign (empty slots only, preview first) ---
@@ -4718,7 +4958,7 @@ function wbWeekToThursday(label, ctx) {
         function startStudentAutoAssign(opts) {
             opts = opts || {};
             loadMeetingEditorData();
-            if (people.length === 0) { alert('The roster is empty. Import the Masterlist first.'); return; }
+            if (people.length === 0) { alert('The roster is empty. Add people in the Roster first.'); return; }
             const range = getAutoRange('students');
             const fixMode = Array.isArray(opts.clears) && opts.clears.length > 0;
             const thursdays = fixMode ? [...new Set(opts.clears.map(c => c.thu))].sort()
@@ -5840,7 +6080,7 @@ function wbWeekToThursday(label, ctx) {
         }
 
         function renderFairStudents(today, from, to) {
-            if (!people.length) return '<div class="stu-empty">The roster is empty. Import the Masterlist in the Students tab first.</div>';
+            if (!people.length) return '<div class="stu-empty">The roster is empty. Add people in the Students tab Roster first.</div>';
             const hist = buildStudentHistory();
             const nowThu = thursdayOfWeek(today);
             const pool = people.filter(p => p.active !== false && p.gender && (p.atas !== 'Elder' || studentSettings.includeElders))
@@ -5899,7 +6139,7 @@ function wbWeekToThursday(label, ctx) {
 
         function renderFairBrothers(today, from, to) {
             const pool = brothers.filter(b => isSelectableForAssignment(b));
-            if (!pool.length) return '<div class="stu-empty">No brothers yet. Import the Masterlist in the Students tab first.</div>';
+            if (!pool.length) return '<div class="stu-empty">No brothers yet. Add Elders/MS in the Students tab Roster first.</div>';
             const nowThu = thursdayOfWeek(today);
             const hist = buildStudentHistory();
             const counted = assignments.filter(a => !isNoMeetingWeek(a.date));
@@ -5968,7 +6208,7 @@ function wbWeekToThursday(label, ctx) {
         function checkBrotherRule(brotherId, type) {
             const b = brothers.find(x => x.id === brotherId);
             if (categoryAllowsType(b, type)) return true;
-            alert(`${b.name} is tagged "Brother" (not Elder or MS), so he can only be assigned CBS Reader.\n\nIf he has been appointed, update his role (Atas) in the Masterlist and import it again.`);
+            alert(`${b.name} is tagged "Brother" (not Elder or MS), so he can only be assigned CBS Reader.\n\nIf he has been appointed, change his Role in the Students tab Roster.`);
             return false;
         }
 
@@ -6480,7 +6720,6 @@ function findMonthRepeats() {
             render();
             if (renamed) alert(`Renamed ${oldName} → ${personName(p)}.` +
                 (parts ? `\n${parts} schedule name(s) updated.` : '') + (grid ? `\nAssignments grid updated too.` : '') +
-                `\n\nUpdate the Masterlist file as well — otherwise the next import will see "${personName(p)}" as missing and "${oldName}" as new.` +
                 `\nRe-export the S-140 / S-89 if this name was already printed.`);
         }
         // v23: pinagsamang pagpapalit ng pangalan (Roster ✏️ at Manage Selection ✏️)
@@ -6536,11 +6775,11 @@ function findMonthRepeats() {
                 const first = newName.slice(0, newName.length - last.length).trim();
                 if (!first) { alert('Enter both a first name and a last name.'); return; }
                 if (target && target.id !== linked.id) { alert(`"${newName}" is already someone else in the Roster.`); return; }
-                if (!confirm(`Rename ${oldName} → ${newName}?\n\nHe is also in the Students-tab Roster, so it changes there too:\nFirst name: ${first}\nLast name: ${last}\n\nHis assignments stay. Update the Masterlist file as well.`)) return;
+                if (!confirm(`Rename ${oldName} → ${newName}?\n\nHe is also in the Students-tab Roster, so it changes there too:\nFirst name: ${first}\nLast name: ${last}\n\nHis assignments stay.`)) return;
                 const r = applyPersonRename(linked, first, last);
                 if (!r.grid) b.name = newName;
                 msg = `Renamed ${oldName} → ${newName} in the Assignments grid and the Roster.` + (r.parts ? `\n${r.parts} schedule name(s) updated.` : '') +
-                    `\n\nUpdate the Masterlist file too, or the next import will treat him as a new person.`;
+                    '';
             } else {
                 b.name = newName;
                 msg = `Renamed ${oldName} → ${newName}. His assignments stay.` +

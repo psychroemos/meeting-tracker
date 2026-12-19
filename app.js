@@ -1656,7 +1656,7 @@
             r = Math.round(r + (255 - r) * 0.55); g = Math.round(g + (255 - g) * 0.55); b = Math.round(b + (255 - b) * 0.55);
             return ((r << 16) | (g << 8) | b).toString(16).padStart(6, '0').toUpperCase();
         }
-        function roleAbbr(atas) { return atas === 'Elder' ? 'Elder' : atas === 'MS' ? 'MS' : atas === 'Publisher' ? 'Pub' : atas === 'UB-Publisher' ? 'Pub' : ''; }
+        function roleAbbr(atas) { return atas === 'Elder' ? 'Elder' : atas === 'MS' ? 'MS' : atas === 'Publisher' ? 'Pub' : atas === 'UB-Publisher' ? 'Pub' : atas === 'Bible Student' ? 'Study' : ''; }
         function studentExcelWeeks() {
             return Object.keys(meetingEditorData).map(k => (k.match(/^week_(\d{4}-\d{2}-\d{2})$/) || [])[1]).filter(Boolean).sort()
                 .filter(d => { const md = meetingEditorData[getMeetingEditorKey(d)] || {};
@@ -3241,7 +3241,18 @@ function wbWeekToThursday(label, ctx) {
             unknown:     { label: '⚠ Unrecognized — choose the part type', short: '?', brotherOnly: false, assistant: true, student: true }
         };
         const MINISTRY_KIND_OPTIONS = ['initial', 'returnVisit', 'study', 'explainDemo', 'explainTalk', 'talk', 'discussion', 'chairman', 'unknown'];
-        const PERSON_ATAS = ['Elder', 'MS', 'Publisher', 'UB-Publisher'];
+        const PERSON_ATAS = ['Elder', 'MS', 'Publisher', 'UB-Publisher', 'Bible Student'];
+        // v74: "Bible Student" = naka-enroll sa pulong pero hindi pa mamamahayag (S-38 ¶1). Puwede sa mga bahagi ng estudyante,
+        // pero hindi ginagawang "Brother" sa Assignments grid (hal. CBS Reader).
+        const ATAS_ALIASES = {
+            'study': 'Bible Student', 'bible study': 'Bible Student', 'bible student': 'Bible Student', 'student': 'Bible Student',
+            'estudyante': 'Bible Student', 'estudyante sa bibliya': 'Bible Student', 'inaaralan': 'Bible Student',
+            'ub publisher': 'UB-Publisher', 'ubp': 'UB-Publisher', 'unbaptized publisher': 'UB-Publisher', 'di-bautisadong mamamahayag': 'UB-Publisher'
+        };
+        function normAtas(raw) {
+            const s = String(raw || '').trim().toLowerCase();
+            return PERSON_ATAS.find(a => a.toLowerCase() === s) || ATAS_ALIASES[s] || 'Publisher';
+        }
         const HISTORY_WINDOW_WEEKS = 26; // ~6 buwan para sa "pag-uulit" na bilang
 
         let studentSettings = { includeElders: false };
@@ -3497,7 +3508,7 @@ function wbWeekToThursday(label, ctx) {
                 const star = !c.conflict && idx < 3 ? '★ ' : '';
                 const extra = c.notes.length ? ' · ' + c.notes.join(' · ') : '';
                 // v20: (RP) = Regular Pioneer, para makita agad sa dropdown
-                html += `<option value="${escHtml(c.p.id)}" ${c.p.id === currentId ? 'selected' : ''}>${star}${escHtml(personLabel(c.p))}${c.p.pioneer ? ' (RP)' : ''} — ${escHtml(c.info + extra)}</option>`;
+                html += `<option value="${escHtml(c.p.id)}" ${c.p.id === currentId ? 'selected' : ''}>${star}${escHtml(personLabel(c.p))}${c.p.pioneer ? ' (RP)' : ''}${c.p.atas === 'Bible Student' ? ' (Study)' : ''} — ${escHtml(c.info + extra)}</option>`;
             });
             return html;
         }
@@ -3642,7 +3653,7 @@ function wbWeekToThursday(label, ctx) {
                     };
                     const incoming = rows.map(r => {
                         const atasRaw = get(r, 'Atas', 'Role');
-                        const atas = PERSON_ATAS.find(a => a.toLowerCase() === atasRaw.toLowerCase()) || 'Publisher';
+                        const atas = normAtas(atasRaw);
                         let gender = normGender(get(r, 'Brother/Sister', 'Kasarian', 'Gender'));
                         if (!gender && (atas === 'Elder' || atas === 'MS')) gender = 'Brother';
                         return {
@@ -5004,7 +5015,7 @@ function wbWeekToThursday(label, ctx) {
         function refreshBrotherCategories() {
             let n = 0;
             people.forEach(p => {
-                const cat = p.atas === 'Elder' ? 'Elder' : p.atas === 'MS' ? 'MS' : (p.gender === 'Brother' ? 'Brother' : null);
+                const cat = p.atas === 'Elder' ? 'Elder' : p.atas === 'MS' ? 'MS' : (p.gender === 'Brother' && p.atas !== 'Bible Student' ? 'Brother' : null);
                 if (!cat) return;
                 const b = brothers.find(x => normalizeBrotherName(x.name) === normalizeBrotherName(personName(p)));
                 if (b && b.category !== cat) { b.category = cat; n++; }

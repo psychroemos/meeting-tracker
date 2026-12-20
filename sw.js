@@ -1,5 +1,5 @@
 /* Service Worker for Assignment Tracker – Bagong Kongregasyon (NC) */
-const CACHE_NAME = 'nc-cache-v79';
+const CACHE_NAME = 'nc-cache-v80';
 const ASSETS = [
   './',
   './index.html',

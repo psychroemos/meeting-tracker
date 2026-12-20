@@ -67,7 +67,7 @@
         }
 
         // Initialize
-        const APP_VERSION = 'v79'; // laging kapareho ng CACHE_NAME sa sw.js
+        const APP_VERSION = 'v80'; // laging kapareho ng CACHE_NAME sa sw.js
         function init() {
             const vEl = document.getElementById('appVersion'); if (vEl) vEl.textContent = APP_VERSION;
             loadData();
@@ -329,26 +329,83 @@
         }
 
         // Check if brother has Sunday assignment
+        // v80: ang weekend meeting ay Sabado o Linggo — itinutugma ayon sa LINGGO (Lun–Lin), hindi sa eksaktong petsa
         function hasSundayAssignment(brotherId, thursdayDate) {
-            const sundayDate = getSundayForThursday(thursdayDate);
-            return sundayAssignments.some(sa => sa.brotherId === brotherId && sa.date === sundayDate);
+            return sundayAssignments.some(sa => sa.brotherId === brotherId && thursdayOfWeek(sa.date) === thursdayDate);
+        }
+        const WEEKEND_ROLES = {
+            talk:   { label: 'Public talk', short: '🎤 Talk', talk: true },
+            away:   { label: 'Public talk (away)', short: '🎤 Away', talk: true },
+            chair:  { label: 'Chairman', short: 'Chairman' },
+            wt:     { label: 'Watchtower Reader', short: 'WT Reader' },
+            prayer: { label: 'Prayer', short: 'Prayer' },
+            other:  { label: 'Weekend part', short: 'Weekend' }
+        };
+        function weekendRoleOf(e) { return WEEKEND_ROLES[e && e.role] ? e.role : 'other'; }
+        function weekendEntriesInWeek(thursdayDate, brotherId) {
+            return sundayAssignments.filter(sa => thursdayOfWeek(sa.date) === thursdayDate && (!brotherId || sa.brotherId === brotherId));
+        }
+        function weekdayShort(d) { return new Date(d + 'T12:00:00+08:00').toLocaleDateString('en-US', { weekday: 'short' }); }
+        // petsa ng weekend meeting sa linggong ito: mula sa mga naka-import, o ayon sa setting (default Linggo)
+        function weekendDateFor(thursdayDate) {
+            const all = weekendEntriesInWeek(thursdayDate);
+            const pdf = all.find(e => e.source === 'pdf');
+            if (pdf) return pdf.date;                       // mula sa Public Talk Schedule
+            if (Number.isInteger(meetingSettings.weekendDay)) {  // natutunan sa import (6 = Sabado)
+                const wd = meetingSettings.weekendDay;
+                return addDaysISO(thursdayDate, wd === 0 ? 3 : wd - 4);
+            }
+            return all[0] ? all[0].date : addDaysISO(thursdayDate, 3); // lumang manual na marka / Linggo
+        }
+        // v80: may public talk ba siya sa Sabadong kasunod O Sabadong nauna sa midweek meeting na ito?
+        function publicTalkNear(brotherId, thursdayDate) {
+            const prev = addDaysISO(thursdayDate, -7);
+            const meet = meetingISO(thursdayDate);
+            const hits = sundayAssignments.filter(sa => sa.brotherId === brotherId && WEEKEND_ROLES[weekendRoleOf(sa)].talk &&
+                (thursdayOfWeek(sa.date) === thursdayDate || thursdayOfWeek(sa.date) === prev));
+            if (!hits.length) return null;
+            const ms = d => new Date(d + 'T12:00:00+08:00').getTime();
+            const best = hits.map(e => ({ e, days: Math.round((ms(e.date) - ms(meet)) / 86400000) }))
+                .sort((a, b) => Math.abs(a.days) - Math.abs(b.days))[0];
+            return { date: best.e.date, role: weekendRoleOf(best.e), days: best.days, title: best.e.title || '' };
+        }
+        function publicTalkText(pt) {
+            const when = `${weekdayShort(pt.date)} ${shortDate(pt.date)}`;
+            const rel = pt.days === 0 ? 'the same day' : `${Math.abs(pt.days)} day${Math.abs(pt.days) === 1 ? '' : 's'} ${pt.days < 0 ? 'before' : 'after'} this meeting`;
+            return `${pt.role === 'away' ? 'Public talk (away)' : 'Public talk'} ${when} — ${rel}`;
+        }
+        function confirmPublicTalk(brotherId, type, date) {
+            if (type !== '10 mins talk') return true;
+            const pt = publicTalkNear(brotherId, date);
+            if (!pt) return true;
+            const b = brothers.find(x => x.id === brotherId);
+            return confirm(`${b ? b.name : 'This brother'} has a ${publicTalkText(pt).replace(/^Public talk/, 'public talk')}.\n\nThe 10-min talk is usually given to someone else that week. Assign anyway?`);
         }
 
         // Toggle Sunday assignment
-        function toggleSundayAssignment(brotherId, thursdayDate) {
+function toggleSundayAssignment(brotherId, thursdayDate) {
             pushAssignmentUndoState();
-            const sundayDate = getSundayForThursday(thursdayDate);
-            const index = sundayAssignments.findIndex(sa => sa.brotherId === brotherId && sa.date === sundayDate);
-            
-            if (index >= 0) {
-                sundayAssignments.splice(index, 1);
+            // v80: lahat ng tungkulin niya sa weekend na ito (kasama ang naka-import) ay inaalis; kung wala, magdadagdag
+            const mine = weekendEntriesInWeek(thursdayDate, brotherId);
+            if (mine.length) {
+                const ids = new Set(mine.map(e => e.id));
+                sundayAssignments = sundayAssignments.filter(sa => !ids.has(sa.id));
             } else {
-                sundayAssignments.push({
-                    id: `sunday-${Date.now()}`,
-                    brotherId,
-                    date: sundayDate
-                });
+                sundayAssignments.push({ id: `sunday-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, brotherId, date: weekendDateFor(thursdayDate), role: 'other' });
             }
+            saveData();
+            render();
+        }
+        function setWeekendRole(brotherId, thursdayDate, role) {
+            if (!WEEKEND_ROLES[role]) return;
+            const mine = weekendEntriesInWeek(thursdayDate, brotherId);
+            if (!mine.length) return;
+            pushAssignmentUndoState();
+            const keep = mine[0];
+            const drop = new Set(mine.slice(1).map(e => e.id));
+            sundayAssignments = sundayAssignments.filter(sa => !drop.has(sa.id));
+            keep.role = role;
+            if (!WEEKEND_ROLES[role].talk) delete keep.title;
             saveData();
             render();
         }
@@ -366,7 +423,8 @@
             const warnings = [];
             
             if (hasSunday) {
-                warnings.push('Has a Sunday assignment this week');
+                const we = weekendEntriesInWeek(date, brotherId);
+                warnings.push(`Has a weekend assignment this week — ${[...new Set(we.map(e => WEEKEND_ROLES[weekendRoleOf(e)].label))].join(', ')} (${weekdayShort(we[0].date)} ${shortDate(we[0].date)})`);
             }
             
             if (monthAssignments.length >= 1) {
@@ -400,7 +458,7 @@
         }
 
         // Add: compute smart suggestions for a date+type used by the Assign modal
-        function getSuggestionsForSlot(date, type) {
+        function getSuggestionsForSlot(date, type, opts = {}) {
             const suggestions = [];
             const stuMap = studentTabPartsByName();
             const [year, month] = date.split('-');
@@ -443,7 +501,7 @@
 
                 // penalties from availability warnings
                 availability.warnings.forEach(warning => {
-                    if (warning.toLowerCase().includes('sunday')) score -= 20;
+                    if (warning.toLowerCase().includes('weekend assignment')) score -= 20;
                     if (warning.toLowerCase().includes('1 thursday')) score -= 15;
                     if (warning.toLowerCase().includes('strict warning')) score -= 35;
                 });
@@ -483,9 +541,13 @@
                 if (load < 1) loadNotes.push(`Light load ${loadLabel(load)}${brother.loadReason ? ` — ${brother.loadReason}` : ''}`);
                 if (pref > 1) loadNotes.push(`★ Preferred for ${typeLabel(type)} ×${pref}${prefDue ? ' — due' : ' — already has his share for now'}`);
 
+                // v80: 10-min talk — iwasan ang may public talk sa Sabadong katabi (wala sa auto-assign; sa Assign window, nasa hulihan)
+                const ptNear = type === '10 mins talk' ? publicTalkNear(brother.id, date) : null;
+                if (ptNear && !opts.includeAvoided) return;
                 suggestions.push({
                     brother,
-                    score: Math.max(0, Math.min(100, Math.round(score))),
+                    avoid: !!ptNear,
+                    score: Math.max(0, Math.min(100, Math.round(ptNear ? score - 40 : score))),
                     totalAssignments: totalForBrother,
                     // rank = atas sa Assignments tab (÷ load) + Students tab + parehong uri sa ±13 linggo (para iba-iba ang atas),
                     //        bawas ang MS preference sa Spiritual Gems at ang ★ preference
@@ -495,13 +557,14 @@
                         - (prefDue ? PREF_RANK_BONUS : 0),
                     tier: sp.tier,
                     monthRep: sp.monthRep,
-                    warnings: [...sp.notes, ...loadNotes, ...availability.warnings]
+                    warnings: [...(ptNear ? [`🎤 ${publicTalkText(ptNear)} — avoid for the 10-min talk`] : []), ...sp.notes, ...loadNotes, ...availability.warnings]
                 });
             });
 
             // Una: pagitan (tier 0 = walang bahagi sa katabing linggo, 1 = may ibang bahagi sa katabing linggo,
             // 2 = parehong atas sa magkasunod na linggo). Pagkatapos: pinakakaunting total, saka score.
             suggestions.sort((a, b) => {
+                if (!!a.avoid !== !!b.avoid) return a.avoid ? 1 : -1; // v80
                 if (a.tier !== b.tier) return a.tier - b.tier;
                 // v16: iwasan ang parehong bahagi sa magkasunod na buwan
                 if (Math.abs(a.rank - b.rank) > 1e-9) return a.rank - b.rank; // = total, pero mas inuuna ang MS sa Spiritual Gems
@@ -750,7 +813,7 @@ function removeBrother(id) {
             const type = selectedType;
             if (!date || !type) return;
 
-            const suggestions = getSuggestionsForSlot(date, type) || [];
+            const suggestions = getSuggestionsForSlot(date, type, { includeAvoided: true }) || [];
             const q = (searchTerm || '').trim().toLowerCase();
 
             let html = '';
@@ -763,13 +826,13 @@ function removeBrother(id) {
                     if (q && !sug.brother.name.toLowerCase().includes(q)) return;
 
                     const availability = checkAvailability(sug.brother.id, date, type);
-                    const isRecommended = idx === 0 && sug.score >= 70 && sug.tier === 0 && !sug.monthRep;
+                    const isRecommended = idx === 0 && sug.score >= 70 && sug.tier === 0 && !sug.monthRep && !sug.avoid;
 
                     const [year, month] = date.split('-');
                     const monthCount = assignments.filter(a => a.brotherId === sug.brother.id && a.date.startsWith(`${year}-${month}`)).length;
                     const capacityLeft = Math.max(0, 3 - monthCount);
 
-                    if (sug.tier === 2) availability.status = 'blocked-ish';
+                    if (sug.tier === 2 || sug.avoid) availability.status = 'blocked-ish';
                     const borderClass = availability.status === 'available' && sug.tier === 0 ? 'border-emerald-300' :
                                        availability.status === 'blocked-ish' ? 'border-red-300' :
                                        availability.status === 'warning' ? 'border-amber-300' : 'border-red-300';
@@ -838,6 +901,7 @@ function removeBrother(id) {
                 if (!confirmRoleRule(brotherId, type, date)) return;
                 if (!confirmSpecialWeek(date, type)) return;
                 if (!confirmSpacing(brotherId, date, type)) return;
+                if (!confirmPublicTalk(brotherId, type, date)) return; // v80
 
             // For adding: verify limit (3 per month) before pushing
             const [year, month] = date.split('-');
@@ -1207,7 +1271,7 @@ function removeBrother(id) {
             let totalWeeks = 0;
             for (const { key: m } of gridMonthsList) totalWeeks += thursdaysByMonth[m].length;
 
-            let html = renderNoMeetingBanner() + renderS38ConflictBanner() + renderMsTargetBanner() + renderSpacingBanner() + '<table class="grid-table grid-v14">';
+            let html = renderNoMeetingBanner() + renderS38ConflictBanner() + renderMsTargetBanner() + renderSpacingBanner() + renderPublicTalkBanner() + '<table class="grid-table grid-v14">';
             
             // Header row 1: Month names
             html += '<thead><tr><th class="name-cell" rowspan="2">Name</th>';
@@ -1333,7 +1397,9 @@ function removeBrother(id) {
                         // Check if brother has a Sunday assignment for this week
                         const hasSunday = hasSundayAssignment(brother.id, dateStr);
                         const sundayClass = hasSunday ? 'sunday-indicator' : '';
-                        const sundayInfo = hasSunday ? ' - ☀️ Has Sunday Assignment' : '';
+                        const sundayInfo = hasSunday ? ` - ☀️ Weekend: ${[...new Set(weekendEntriesInWeek(dateStr, brother.id).map(e => WEEKEND_ROLES[weekendRoleOf(e)].label))].join(', ')}` : '';
+                        // v80: 🎤 kapag 10-min talk ang pinipili at may public talk siya sa Sabadong katabi
+                        const ptCell = selectedType === '10 mins talk' && !isNoMeetingWeek(dateStr) ? publicTalkNear(brother.id, dateStr) : null;
                         
                         if (assignmentOnDate || stuOnDate.length) {
                             // v14: puting cell + chip na may code (hindi na buong kulay ang cell)
@@ -1358,7 +1424,7 @@ function removeBrother(id) {
                         const what = allOnDate.map(a => typeLabel(a.type)).concat(stuOnDate.map(s => s.label)).join(', ');
                         html += `<td class="week-cell ${cellClass} ${sundayClass}${dateStr === thisThu ? ' now' : ''}${isNoMeetingWeek(dateStr) ? ' no-mtg' : ''}"${trailStyle} 
                             onclick="toggleGridAssignment('${dateStr}', '${selectedType}', '${brother.id}')" 
-                            title="${brother.name} - ${dateStr}${what ? ' (' + what + ')' : trailInfo}${ring ? ' — ⚠ also has a part the meeting before/after' : ''}${sundayInfo}">${chips}</td>`;
+                            title="${brother.name} - ${dateStr}${what ? ' (' + what + ')' : trailInfo}${ring ? ' — ⚠ also has a part the meeting before/after' : ''}${sundayInfo}${ptCell ? ' — 🎤 ' + publicTalkText(ptCell) : ''}">${chips}${ptCell ? '<span class="pt-mic">🎤</span>' : ''}</td>`;
                     });
                 }
                 html += `<td class="total-cell">${visibleTotal || ''}</td></tr>`;
@@ -1387,6 +1453,7 @@ function removeBrother(id) {
                 if (!confirmRoleRule(brotherId, type, date)) return;
                 if (!confirmSpecialWeek(date, type)) return;
                 if (!confirmSpacing(brotherId, date, type)) return;
+                if (!confirmPublicTalk(brotherId, type, date)) return; // v80
 
                 // Check monthly limit
                 const [year, month] = date.split('-');
@@ -2073,42 +2140,53 @@ function removeBrother(id) {
         }
 
         // ==================== SUNDAY VIEW ====================
-        function renderSundayView() {
+function renderSundayView() {
+            // v80: Weekend tab — naka-import na public talk schedule + manual na pagmamarka
             const container = document.getElementById('sundayContent');
             if (!container) return;
-            
             const monthStr = document.getElementById('monthSelect').value;
             const [year, month] = monthStr.split('-').map(Number);
-            
-            // Get Thursdays belonging to this month by week-start (Monday)
             const thursdays = getThursdaysForMonthByWeekStart(year, month);
-            
-            let html = '<div class="space-y-6">';
-            thursdays.forEach((thursday, idx) => {
-                const sundayDate = getSundayForThursday(thursday);
-                const sundayFormatted = new Date(sundayDate + 'T12:00:00+08:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-                
-                // Get brothers with Sunday assignment for this week
-                const sundayBrothers = sundayAssignments.filter(sa => sa.date === sundayDate);
-                
+            const list = brothers.filter(b => !b.departed).sort((a, b) => a.name.localeCompare(b.name));
+            const conflicts = findPublicTalkConflicts();
+            let html = `<div class="stu-toolbar">
+                <button onclick="document.getElementById('weekendPdfInput').click()" class="btn-primary" title="Read a Public Talk Schedule PDF and mark the brothers automatically — shows a preview first">📥 Import Public Talk Schedule (PDF)</button>
+                <span class="text-sm text-gray-600">Brothers with a public talk the Saturday before or after are kept off the 10-min talk.</span>
+            </div>`;
+            if (conflicts.length) html += `<div class="s38-banner">🎤 <b>${conflicts.length}</b> upcoming 10-min talk${conflicts.length === 1 ? ' is' : 's are'} next to the same brother's public talk — see the Assignments tab.</div>`;
+            html += '<div class="space-y-6">';
+            thursdays.forEach(thursday => {
+                const wd = weekendDateFor(thursday);
+                const entries = weekendEntriesInWeek(thursday);
+                const title = (entries.find(e => e.title) || {}).title || '';
+                const notes = [...new Set(entries.map(e => e.weekNote).filter(Boolean))];
+                const roleLine = ['talk', 'away', 'chair', 'wt', 'prayer', 'other'].map(r => {
+                    const names = entries.filter(e => weekendRoleOf(e) === r).map(e => (brothers.find(b => b.id === e.brotherId) || {}).name).filter(Boolean);
+                    return names.length ? `<span class="wk-role wk-${r}"><b>${WEEKEND_ROLES[r].label}:</b> ${names.map(escHtml).join(', ')}</span>` : '';
+                }).filter(Boolean).join('');
                 html += `<div class="border rounded-lg p-4">
-                    <h3 class="font-bold text-lg mb-3">Week ${idx + 1} - Sunday: ${sundayFormatted}</h3>
+                    <h3 class="font-bold text-lg mb-1">Weekend: ${weekdayShort(wd)} ${new Date(wd + 'T12:00:00+08:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                        <span class="text-sm font-normal text-gray-500">· midweek ${weekdayShort(meetingISO(thursday))} ${shortDate(meetingISO(thursday))}</span></h3>
+                    ${title ? `<div class="text-sm text-gray-700 mb-1">${escHtml(title)}</div>` : ''}
+                    ${notes.map(n => `<div class="text-sm text-amber-700 mb-1">ℹ ${escHtml(n)}</div>`).join('')}
+                    ${roleLine ? `<div class="wk-roles mb-3">${roleLine}</div>` : '<div class="text-sm text-gray-400 mb-3">No weekend parts marked yet.</div>'}
                     <div class="grid grid-cols-2 md:grid-cols-4 gap-2">`;
-                
-                brothers.sort((a, b) => a.name.localeCompare(b.name)).forEach(brother => {
-                    const hasSunday = sundayBrothers.some(sb => sb.brotherId === brother.id);
-                    html += `<label class="flex items-center gap-2 p-2 rounded cursor-pointer hover:bg-gray-100 ${hasSunday ? 'bg-yellow-100' : ''}">
-                        <input type="checkbox" ${hasSunday ? 'checked' : ''} 
-                            onchange="toggleSundayAssignment('${brother.id}', '${thursday}')"
-                            class="w-4 h-4">
-                        <span class="text-sm">${brother.name}</span>
-                    </label>`;
+                list.forEach(brother => {
+                    const mine = entries.filter(e => e.brotherId === brother.id);
+                    const on = mine.length > 0;
+                    const main = on ? weekendRoleOf(mine[0]) : '';
+                    html += `<div class="flex items-center gap-2 p-2 rounded ${on ? 'bg-yellow-100' : 'hover:bg-gray-100'}">
+                        <label class="flex items-center gap-2 cursor-pointer min-w-0">
+                            <input type="checkbox" ${on ? 'checked' : ''} onchange="toggleSundayAssignment('${brother.id}', '${thursday}')" class="w-4 h-4">
+                            <span class="text-sm truncate">${escHtml(brother.name)}</span>
+                        </label>
+                        ${on ? `<select class="wk-role-sel" onchange="setWeekendRole('${brother.id}', '${thursday}', this.value)" title="${escHtml(mine.map(e => WEEKEND_ROLES[weekendRoleOf(e)].label).join(' + '))}">
+                            ${Object.entries(WEEKEND_ROLES).map(([k, r]) => `<option value="${k}" ${k === main ? 'selected' : ''}>${r.short}${mine.length > 1 && k === main ? ' +' : ''}</option>`).join('')}</select>` : ''}
+                    </div>`;
                 });
-                
                 html += `</div></div>`;
             });
             html += '</div>';
-            
             container.innerHTML = html;
         }
 
@@ -3957,6 +4035,256 @@ function wbWeekToThursday(label, ctx) {
             saveData(); saveStudentSettings();
             render();
             if (currentView === 'students') renderStudentsView();
+        }
+
+
+        // ==================== v80: Import Public Talk Schedule (PDF) ====================
+        // Inaasahang ayos (hal. "Public Talk Schedule · Pansol"): bawat weekend ay nagsisimula sa "2026/12/26  130 - Pamagat",
+        // kasunod ang "Public Speaker", "Chairman", "Watchtower Reader", "Closing Prayer", "Hospitality", "Away Speakers".
+        let weekendImportState = null;
+        const PT_LABELS = [
+            ['talk', /^public\s+speaker\b\s*:?\s*(.*)$/i],
+            ['chair', /^chairman\b\s*:?\s*(.*)$/i],
+            ['wt', /^(?:watchtower|wt)\s+reader\b\s*:?\s*(.*)$/i],
+            ['prayer', /^(?:closing|opening)\s+prayer\b\s*:?\s*(.*)$/i],
+            ['hosp', /^hospitality\b\s*:?\s*(.*)$/i],
+            ['away', /^away\s+speakers?\b\s*:?\s*(.*)$/i],
+            ['skip', /^(?:interpreter|attendant|sound|platform|microphone|usher)s?\b.*$/i]
+        ];
+        function ptLines(page) {
+            const items = [...page.items].sort((a, b) => a.y - b.y || a.x0 - b.x0);
+            const lines = [];
+            items.forEach(it => {
+                const ln = lines.find(l => Math.abs(l.y - it.y) <= 2);
+                if (ln) ln.items.push(it); else lines.push({ y: it.y, items: [it] });
+            });
+            return lines.sort((a, b) => a.y - b.y).map(l => {
+                l.items.sort((a, b) => a.x0 - b.x0);
+                return { y: l.y, x0: l.items[0].x0, text: l.items.map(i => i.s.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim() };
+            }).filter(l => l.text);
+        }
+        function ptSplitName(raw) {
+            const s = String(raw || '').trim();
+            const m = s.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+            return m ? { name: m[1].trim(), cong: m[2].trim() } : { name: s, cong: null };
+        }
+        function ptNotAPerson(name) {
+            return !name || /^(co|c\.o\.?|tba|tbd|n\/?a|none|not available|-|—|circuit overseer)$/i.test(name.trim()) || /^invited\b|\bc\/o\b|^visiting\b/i.test(name.trim());
+        }
+        function parsePublicTalkPdfPages(pages) {
+            const recs = [];
+            let headerCong = '', cur = null, mode = '', labelsSeen = 0;
+            pages.forEach((page, pi) => {
+                mode = ''; // bagong pahina: may ulo ulit ang pahina
+                ptLines(page).forEach(l => {
+                    const t = l.text;
+                    if (/^printed\b/i.test(t)) return;
+                    const dm = t.match(/^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})\b\s*(.*)$/);
+                    if (dm) {
+                        cur = { date: `${dm[1]}-${dm[2].padStart(2, '0')}-${dm[3].padStart(2, '0')}`, title: dm[4].trim(), roles: [], away: [] };
+                        recs.push(cur); mode = 'date';
+                        return;
+                    }
+                    if (!cur) {
+                        // ulo ng pahina: "Public Talk Schedule", pangalan ng kongregasyon, "December 2026 - February 2027"
+                        const h = t.replace(/^public\s+talk\s+schedule\s*/i, '').trim();
+                        if (pi === 0 && h && !/\d{4}/.test(h) && !headerCong) headerCong = h;
+                        return;
+                    }
+                    if (/^public\s+talk\s+schedule\b/i.test(t) || (/\b(19|20)\d{2}\b.*-.*\b(19|20)\d{2}\b/.test(t) && !/[\/]/.test(t)) || (headerCong && normName(t) === normName(headerCong))) return;
+                    const lab = PT_LABELS.find(([, re]) => re.test(t));
+                    if (lab) {
+                        labelsSeen++;
+                        const val = t.match(lab[1])[1] || '';
+                        mode = lab[0];
+                        if (mode === 'talk' || mode === 'chair' || mode === 'wt' || mode === 'prayer') { if (val) cur.roles.push({ role: mode, raw: val }); }
+                        else if (mode === 'away' && val) cur.away.push(val);
+                        return;
+                    }
+                    // linyang walang label: karugtong ng pamagat, o pangalan sa ilalim ng "Away Speakers"
+                    if (mode === 'date') cur.title = (cur.title + ' ' + t).trim();
+                    else if (mode === 'away') cur.away.push(t);
+                });
+            });
+            recs.forEach(r => {
+                r.openingSong = (r.title.match(/\(\s*opening\s+song\s+(\d+)\s*\)/i) || [])[1] || '';
+                r.title = r.title.replace(/\(\s*opening\s+song\s+\d+\s*\)/ig, '').replace(/\s+/g, ' ').trim();
+                r.kind = /circuit\s+assembly|regional\s+convention|convention|asamblea|kombensiyon/i.test(r.title) ? 'assembly'
+                    : (r.roles.some(x => x.role === 'talk' && /^co\b/i.test(ptSplitName(x.raw).name)) || /circuit\s+overseer/i.test(r.title)) ? 'co' : '';
+                r.away = r.away.flatMap(a => String(a).split(/\s*[;,]\s*/)).map(s => s.trim()).filter(Boolean);
+            });
+            return { headerCong, weekends: recs.sort((a, b) => a.date.localeCompare(b.date)), labelsSeen };
+        }
+        function ptIsOurCong(cong, headerCong) {
+            const n = s => normName(String(s || '').replace(/\bcongregation\b|\bcong\b\.?/ig, ''));
+            const c = n(cong);
+            if (!c) return false;
+            return [headerCong, meetingSettings.congName].some(x => n(x) && n(x) === c);
+        }
+        // plano: bawat tungkulin → brother (o hindi kilala / nilaktawan), kasama ang mga 10-min talk na tatamaan
+        function buildWeekendImportPlan(parsed, choices) {
+            const rows = [], unknown = {}, weekNotes = {};
+            const note = (d, s) => { (weekNotes[d] = weekNotes[d] || []).push(s); };
+            parsed.weekends.forEach(w => {
+                const thu = thursdayOfWeek(w.date);
+                if (w.kind === 'assembly') note(w.date, getWeekType(thu) === 'assembly' ? `${w.title} — already marked in Special Weeks ✓` : `${w.title}. If this changes the midweek meeting that week, set it in 📅 Special Weeks (Schedule Editor).`);
+                if (w.kind === 'co') note(w.date, getWeekType(thu) === 'co' ? `Circuit overseer visit — already marked in Special Weeks ✓` : `Circuit overseer visit. Mark the week of ${weekdayShort(meetingISO(thu))} ${shortDate(meetingISO(thu))} as "Circuit overseer visit" in 📅 Special Weeks (Schedule Editor).`);
+                const add = (role, raw, isAway) => {
+                    const sp = ptSplitName(raw);
+                    const name = sp.name;
+                    const base = { date: w.date, thu, role, pdfName: name, raw, title: role === 'talk' || role === 'away' ? w.title : '' };
+                    if (ptNotAPerson(name)) { if (!/^(not available|n\/?a|-|—)$/i.test(name)) rows.push({ ...base, status: 'skip', reason: /^co\b|circuit overseer/i.test(name) ? 'circuit overseer' : 'not a name in your congregation' }); return; }
+                    if (role === 'talk' && sp.cong !== null && sp.cong !== '' && !ptIsOurCong(sp.cong, parsed.headerCong)) { rows.push({ ...base, status: 'skip', reason: `visiting speaker (${sp.cong})` }); return; }
+                    const r = pdfResolveName(name, choices);
+                    const b = r.brother;
+                    if (b && b.departed && w.date >= b.departed) { rows.push({ ...base, status: 'skip', reason: 'moved to another congregation' }); return; }
+                    if (b) { rows.push({ ...base, status: 'ok', brotherId: b.id, brotherName: b.name, via: r.via }); return; }
+                    const key = normName(name);
+                    unknown[key] = unknown[key] || { key, pdfName: name };
+                    rows.push({ ...base, status: 'unknown', key });
+                };
+                w.roles.forEach(x => add(x.role, x.raw));
+                w.away.forEach(a => add('away', a, true));
+            });
+            // 10-min talk na tatamaan ng mga bagong public talk
+            const conflicts = [];
+            rows.filter(r => r.status === 'ok' && (r.role === 'talk' || r.role === 'away')).forEach(r => {
+                [r.thu, addDaysISO(r.thu, 7)].forEach(thu => {
+                    const a = assignments.find(x => x.type === '10 mins talk' && x.date === thu && x.brotherId === r.brotherId);
+                    if (!a || isNoMeetingWeek(thu)) return;
+                    const ms = d => new Date(d + 'T12:00:00+08:00').getTime();
+                    const days = Math.round((ms(r.date) - ms(meetingISO(thu))) / 86400000);
+                    conflicts.push({ name: r.brotherName, talkDate: r.date, tenDate: thu, days, past: thu < thursdayOfWeek(manilaTodayISO()) });
+                });
+            });
+            return { rows, unknown, weekNotes, conflicts };
+        }
+        async function handleWeekendPdfImport(event) {
+            const file = event.target.files[0];
+            event.target.value = '';
+            if (!file) return;
+            try {
+                const pages = await readPdfTextItems(file);
+                const parsed = parsePublicTalkPdfPages(pages);
+                if (!parsed.weekends.length || !parsed.labelsSeen) {
+                    alert('No weekends were found in this PDF.\n\nIt should be a Public Talk Schedule with dates like "2026/12/26" followed by "Public Speaker", "Chairman", "Watchtower Reader".\n(For the midweek schedule, use 📥 Import Schedule (PDF) in the Schedule Editor.)');
+                    return;
+                }
+                const st = { fileName: file.name, parsed, choices: {}, nameList: [] };
+                const first = buildWeekendImportPlan(parsed, {});
+                Object.values(first.unknown).forEach(u => {
+                    st.nameList.push(u);
+                    const sg = pdfSuggestions(u.pdfName, 'brother');
+                    if (sg.length && sg[0].sc >= 5 && (!sg[1] || sg[1].sc < sg[0].sc)) st.choices[u.key] = sg[0].n;
+                });
+                weekendImportState = st;
+                renderWeekendImportPreview();
+                document.getElementById('weekendImportModal').classList.remove('hidden');
+                document.body.classList.add('modal-open');
+            } catch (e) {
+                alert('Error reading the PDF: ' + (e && e.message ? e.message : e));
+            }
+        }
+        function setWeekendNameChoice(key, value) {
+            if (!weekendImportState) return;
+            if (value) weekendImportState.choices[key] = value; else delete weekendImportState.choices[key];
+            renderWeekendImportPreview();
+        }
+        function renderWeekendImportPreview() {
+            const st = weekendImportState; if (!st) return;
+            const plan = buildWeekendImportPlan(st.parsed, st.choices);
+            const c = document.getElementById('weekendImportContent');
+            const sm = document.getElementById('weekendImportSummary');
+            const ok = plan.rows.filter(r => r.status === 'ok');
+            const talks = ok.filter(r => r.role === 'talk' || r.role === 'away').length;
+            const unresolved = st.nameList.filter(n => !st.choices[n.key]).length;
+            const ws = st.parsed.weekends;
+            if (sm) sm.textContent = `${st.fileName} · ${ws.length} weekend(s), ${shortDate(ws[0].date)} – ${shortDate(ws[ws.length - 1].date)} · ${talks} public talk(s) by your brothers · ${ok.length - talks} other part(s)` + (unresolved ? ` · ${unresolved} name(s) to choose` : '');
+            let h = '';
+            if (plan.conflicts.length) {
+                h += `<div class="s38-banner">🎤 <b>${plan.conflicts.length} 10-min talk${plan.conflicts.length === 1 ? '' : 's'}</b> already given to a brother with a public talk next to it:
+                    <ul class="s38-list" style="margin-left:18px;list-style:disc">${plan.conflicts.map(x => `<li>${escHtml(x.name)} — 10-min talk ${weekdayShort(meetingISO(x.tenDate))} ${shortDate(x.tenDate)}, public talk ${weekdayShort(x.talkDate)} ${shortDate(x.talkDate)} (${Math.abs(x.days)} days ${x.days < 0 ? 'before' : 'after'})${x.past ? ' · already done' : ''}</li>`).join('')}</ul>
+                    After you apply, the Assignments tab shows a button to give the upcoming ones to someone else.</div>`;
+            }
+            if (st.nameList.length) {
+                h += `<div class="pdi-names"><div class="pdi-h">Names not in the Assignments list — choose who they are (the app will remember)</div>`;
+                st.nameList.forEach(nr => {
+                    const chosen = st.choices[nr.key] || '';
+                    const sg = pdfSuggestions(nr.pdfName, 'brother').map(x => x.n);
+                    const rest = pdfNamePool('brother').filter(n => !sg.includes(n)).sort((a, b) => a.localeCompare(b));
+                    const opt = n => `<option value="${escHtml(n)}" ${n === chosen ? 'selected' : ''}>${escHtml(n)}</option>`;
+                    h += `<div class="pdi-name-row"><span class="pdi-pdfname">“${escHtml(nr.pdfName)}”</span><span class="pdi-arrow">→</span>
+                        <select onchange="setWeekendNameChoice('${escHtml(nr.key)}', this.value)">
+                            <option value="">— choose (or skip) —</option>
+                            ${sg.length ? `<optgroup label="Closest match">${sg.map(opt).join('')}</optgroup>` : ''}
+                            <optgroup label="Brothers in the Assignments list">${rest.map(opt).join('')}</optgroup>
+                        </select>${chosen ? '' : '<span class="pdi-muted">skipped until chosen</span>'}</div>`;
+                });
+                h += `</div>`;
+            }
+            ws.forEach(w => {
+                const rs = plan.rows.filter(r => r.date === w.date);
+                const notes = plan.weekNotes[w.date] || [];
+                h += `<div class="border rounded-lg p-3 mb-2"><div class="font-semibold text-gray-900">${weekdayShort(w.date)} ${new Date(w.date + 'T12:00:00+08:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}${w.title ? ` <span class="font-normal text-gray-600">· ${escHtml(w.title)}</span>` : ''}</div>`;
+                notes.forEach(n => { h += `<div class="text-sm text-amber-700">ℹ ${escHtml(n)}</div>`; });
+                rs.forEach(r => {
+                    const lab = WEEKEND_ROLES[r.role].label;
+                    const who = r.status === 'ok' ? `<b>${escHtml(r.brotherName)}</b>${r.via ? ` <span class="pdi-muted">(“${escHtml(r.pdfName)}”)</span>` : ''}`
+                        : r.status === 'unknown' ? `<span class="text-red-700">“${escHtml(r.pdfName)}” — choose above</span>`
+                        : `<span class="pdi-muted">“${escHtml(r.pdfName)}” — skipped: ${escHtml(r.reason)}</span>`;
+                    h += `<div class="text-sm">${r.role === 'talk' || r.role === 'away' ? '🎤 ' : ''}${lab}: ${who}</div>`;
+                });
+                if (!rs.length && !notes.length) h += `<div class="text-sm pdi-muted">No parts listed.</div>`;
+                h += `</div>`;
+            });
+            if (c) c.innerHTML = h;
+        }
+        function closeWeekendImportModal() {
+            document.getElementById('weekendImportModal').classList.add('hidden');
+            document.body.classList.remove('modal-open');
+            weekendImportState = null;
+        }
+        function applyWeekendImport() {
+            const st = weekendImportState; if (!st) return;
+            const plan = buildWeekendImportPlan(st.parsed, st.choices);
+            const ok = plan.rows.filter(r => r.status === 'ok');
+            const weeks = new Set(st.parsed.weekends.map(w => thursdayOfWeek(w.date)));
+            const byWeekBro = new Set(ok.map(r => `${r.thu}|${r.brotherId}`));
+            pushAssignmentUndoState();
+            const before = sundayAssignments.length;
+            // palitan ang dating naka-import sa mga linggong ito; ang manual na marka ng ibang brother ay naiiwan
+            sundayAssignments = sundayAssignments.filter(sa => {
+                const wk = thursdayOfWeek(sa.date);
+                if (!weeks.has(wk)) return true;
+                return !(sa.source === 'pdf' || byWeekBro.has(`${wk}|${sa.brotherId}`));
+            });
+            const removed = before - sundayAssignments.length;
+            const noteFor = d => (plan.weekNotes[d] || []).map(n => n.replace(/ — already marked.*$/, '').replace(/\. (If this|Mark the week).*$/, '')).join(' · ');
+            ok.forEach(r => {
+                const e = { id: `sunday-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, brotherId: r.brotherId, date: r.date, role: r.role, source: 'pdf' };
+                if (r.title) e.title = r.title;
+                const n = noteFor(r.date); if (n) e.weekNote = n;
+                sundayAssignments.push(e);
+            });
+            // Sabado ba ang weekend meeting? (para sa manual na pagmamarka sa mga linggong wala sa PDF)
+            const days = st.parsed.weekends.map(w => new Date(w.date + 'T12:00:00+08:00').getDay());
+            const sat = days.filter(d => d === 6).length;
+            if (sat * 2 > days.length) { meetingSettings.weekendDay = 6; saveMeetingSettings(); }
+            let remembered = 0;
+            Object.entries(st.choices).forEach(([key, canon]) => { if (canon && nameAliases[key] !== canon) { nameAliases[key] = canon; remembered++; } });
+            if (remembered) saveNameAliases();
+            saveData();
+            closeWeekendImportModal();
+            render();
+            const talks = ok.filter(r => r.role === 'talk' || r.role === 'away').length;
+            const skipped = plan.rows.filter(r => r.status !== 'ok');
+            const conf = findPublicTalkConflicts();
+            alert(`Imported ${st.parsed.weekends.length} weekend(s): ${talks} public talk(s) and ${ok.length - talks} other part(s).` +
+                (removed ? `\nReplaced ${removed} earlier weekend mark(s) for these weeks.` : '') +
+                (skipped.length ? `\nSkipped ${skipped.length}: ${[...new Set(skipped.map(r => `${r.pdfName}${r.reason ? ' (' + r.reason + ')' : ''}`))].slice(0, 5).join(', ')}${skipped.length > 5 ? '…' : ''}` : '') +
+                (remembered ? `\nRemembered ${remembered} name match(es).` : '') +
+                (conf.length ? `\n\n🎤 ${conf.length} upcoming 10-min talk(s) are next to the brother's public talk — open the Assignments tab to change them.` : `\n\nNo upcoming 10-min talk is next to a public talk. 👍`) +
+                `\n\nUndo with ↩ Undo Last (Assignments tab).`);
         }
 
         // --- Render ---
@@ -6496,6 +6824,52 @@ function removePerson(id) {
             sel.value = t;
             renderGrid();
         }
+        // ==================== v80: 10-min talk na katabi ng public talk ng parehong brother ====================
+        function findPublicTalkConflicts() {
+            const fromThu = thursdayOfWeek(manilaTodayISO());
+            return assignments.filter(a => a.type === '10 mins talk' && a.date >= fromThu && !isNoMeetingWeek(a.date))
+                .map(a => ({ a, b: brothers.find(x => x.id === a.brotherId), pt: publicTalkNear(a.brotherId, a.date) }))
+                .filter(c => c.b && c.pt)
+                .sort((x, y) => x.a.date.localeCompare(y.a.date));
+        }
+        function renderPublicTalkBanner() {
+            const list = findPublicTalkConflicts();
+            if (!list.length) return '';
+            return `<div class="s38-banner">
+                <div><b>🎤 ${list.length} 10-min talk${list.length === 1 ? ' is' : 's are'} next to the same brother's public talk</b></div>
+                <ul class="s38-list" style="margin-left:18px;list-style:disc">${list.map(c =>
+                    `<li>${escHtml(c.b.name)} — 10-min talk ${weekdayShort(meetingISO(c.a.date))} ${shortDate(c.a.date)} · ${escHtml(publicTalkText(c.pt))}</li>`).join('')}</ul>
+                <button class="btn-primary text-sm" onclick="fixPublicTalkConflicts()">🔁 Give these to someone else</button>
+                <span class="text-xs text-gray-600" style="margin-left:8px">Or click the cell yourself. You can undo with ↩ Undo Last.</span>
+            </div>`;
+        }
+        function fixPublicTalkConflicts() {
+            const list = findPublicTalkConflicts();
+            if (!list.length) return;
+            const backup = JSON.parse(JSON.stringify(assignments));
+            const plan = [];
+            list.forEach(c => {
+                assignments = assignments.filter(x => x.id !== c.a.id);
+                const sug = getSuggestionsForSlot(c.a.date, c.a.type) || [];
+                const pick = sug.find(s => s.tier < 2 && s.brother.id !== c.a.brotherId) || sug.find(s => s.brother.id !== c.a.brotherId);
+                if (pick) { const na = { ...c.a, id: `assignment-${Date.now()}-${Math.random()}`, brotherId: pick.brother.id }; assignments.push(na); plan.push({ c, to: pick.brother }); }
+                else { assignments.push(c.a); plan.push({ c, to: null }); }
+            });
+            assignments = backup;
+            const moves = plan.filter(p => p.to), stuck = plan.filter(p => !p.to);
+            if (!moves.length) { alert('No other brother is available for these weeks. Change them by hand in the grid.'); return; }
+            if (!confirm(`Give these 10-min talks to someone else?\n\n` + moves.map(p => `• ${shortDate(p.c.a.date)}: ${p.c.b.name} → ${p.to.name}`).join('\n') +
+                (stuck.length ? `\n\nNo one else is free for: ${stuck.map(p => shortDate(p.c.a.date)).join(', ')} (left as is).` : ''))) return;
+            pushAssignmentUndoState();
+            moves.forEach(p => {
+                assignments = assignments.filter(x => x.id !== p.c.a.id);
+                assignments.push({ ...p.c.a, id: `assignment-${Date.now()}-${Math.random()}`, brotherId: p.to.id });
+            });
+            saveData();
+            render();
+            alert(`Changed ${moves.length} 10-min talk(s). Re-export the S-140 for those weeks if it was already shared.`);
+        }
+
         function renderGridLegend(selectedType) {
             let h = '';
             // v78: ang walong bahagi (kapareho ng Assignment dropdown) ay pindutan — pindutin para iyon ang i-assign
@@ -6514,7 +6888,8 @@ function removePerson(id) {
             h += `<span class="gl-item">${gridChip('&nbsp;&nbsp;', '#fff', '#111', 'gchip-b2b')}Also has a part the meeting before/after</span>`;
             h += `<span class="gl-item">${gridChip('&nbsp;&nbsp;', '#fff', '#111', 'gchip-month')}Same part as his previous/next one (≤ ${REPEAT_GAP_WEEKS} wks)</span>`;
             h += `<span class="gl-item"><span class="gl-box gl-now"></span>This week</span>`;
-            h += `<span class="gl-item"><span class="gl-box">☀️</span>Sunday assignment</span>`;
+            h += `<span class="gl-item"><span class="gl-box">☀️</span>Weekend assignment</span>`;
+            h += `<span class="gl-item"><span class="gl-box">🎤</span>Public talk the Saturday before/after (10-min talk)</span>`;
             return h;
         }
 

@@ -62,7 +62,7 @@
                             📊 Fairness
                         </button>
                         <button onclick="switchView('sunday')" id="sundayBtn" class="btn-secondary">
-                            ☀️ Sunday
+                            ☀️ Weekend
                         </button>
                         <span class="border-l-2 border-gray-300 h-8"></span>
                         <button onclick="exportData()" class="btn-secondary" title="Save data to a JSON file">
@@ -101,8 +101,9 @@
             <!-- Sunday Assignments View (Simplified) -->
             <div id="sundayView" class="hidden">
                 <div class="card p-8">
-                    <h2 class="text-2xl font-bold text-gray-900 mb-6">☀️ Sunday Meeting Assignments</h2>
-                    <p class="text-gray-600 mb-4">Mark brothers who have Sunday meeting assignments. This will show a sun icon in the Assignments tab.</p>
+                    <h2 class="text-2xl font-bold text-gray-900 mb-6">☀️ Weekend Meeting Assignments</h2>
+                    <p class="text-gray-600 mb-4">Import the Public Talk Schedule (PDF) or mark brothers by hand. Weekend parts show a ☀️ in the Assignments tab, and a brother with a public talk the Saturday before or after is kept off the 10-min talk.</p>
+                    <input type="file" id="weekendPdfInput" accept=".pdf,application/pdf" onchange="handleWeekendPdfImport(event)" class="hidden">
                     <div id="sundayContent"></div>
                 </div>
             </div>
@@ -260,6 +261,26 @@
     </div>
 
     <!-- Import Workbook Preview Modal -->
+    <!-- v80: Import Public Talk Schedule (PDF) preview -->
+    <div id="weekendImportModal" class="hidden fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center p-4 z-50">
+        <div class="card modal-card shadow-2xl max-w-3xl w-full max-h-[85vh] overflow-hidden">
+            <div class="sticky top-0 bg-white border-b-2 border-gray-200 p-6">
+                <div class="flex items-start justify-between">
+                    <div>
+                        <h3 class="text-xl font-semibold text-gray-900 mb-1">📥 Import Public Talk Schedule — Preview</h3>
+                        <p class="text-gray-600 text-sm" id="weekendImportSummary">Review before applying.</p>
+                    </div>
+                    <button onclick="closeWeekendImportModal()" class="text-gray-400 hover:text-gray-600 text-2xl">✕</button>
+                </div>
+            </div>
+            <div class="modal-scroll p-6" id="weekendImportContent"></div>
+            <div class="border-t-2 border-gray-200 p-4 flex gap-2">
+                <button onclick="applyWeekendImport()" class="btn-primary flex-1">✅ Apply</button>
+                <button onclick="closeWeekendImportModal()" class="btn-secondary flex-1">Cancel</button>
+            </div>
+        </div>
+    </div>
+
     <!-- v64: Import Schedule (PDF) preview -->
     <div id="pdfImportModal" class="hidden fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center p-4 z-50">
         <div class="card modal-card shadow-2xl max-w-3xl w-full max-h-[85vh] overflow-hidden">

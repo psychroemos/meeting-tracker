@@ -67,14 +67,22 @@
         }
 
         // Initialize
-        const APP_VERSION = 'v80'; // laging kapareho ng CACHE_NAME sa sw.js
+        const APP_VERSION = 'v81'; // laging kapareho ng CACHE_NAME sa sw.js
+        // v81: pangalan ng app ayon sa "Congregation name" sa Settings
+        function updateAppTitle() {
+            const cong = String(meetingSettings.congName || '').replace(/\s*congregation\s*$/i, '').trim();
+            const t = `OCLM Assignment Tracker${cong ? ' – ' + cong : ''}`;
+            const el = document.getElementById('appTitle'); if (el) el.textContent = '📋 ' + t;
+            document.title = t;
+        }
         function init() {
             const vEl = document.getElementById('appVersion'); if (vEl) vEl.textContent = APP_VERSION;
             loadData();
             loadMeetingEditorData();
+            updateAppTitle(); // v81
             fillWeeksFromBuiltInWorkbook(); // v61: punan ang mga linggong hindi pa na-i-import (mula sa naka-bundle na workbook)
             autoLoadBundledWorkbooks(); // v52: laging basahin ang context mula sa naka-bundle na EPUB (hindi umaasa sa manu-manong import)
-            if (refreshBrotherCategories()) saveData(); // itugma ang Elder/MS/Brother sa Masterlist
+            if (refreshBrotherCategories()) saveData(); // itugma ang Elder/MS/Brother sa Roster
             // Get current date in Philippine time (Asia/Manila)
             const manilaStr = new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' });
             const phTime = new Date(manilaStr);
@@ -543,11 +551,12 @@ function toggleSundayAssignment(brotherId, thursdayDate) {
 
                 // v80: 10-min talk — iwasan ang may public talk sa Sabadong katabi (wala sa auto-assign; sa Assign window, nasa hulihan)
                 const ptNear = type === '10 mins talk' ? publicTalkNear(brother.id, date) : null;
-                if (ptNear && !opts.includeAvoided) return;
+                const awayR = brotherAwayOn(brother, date); // v81: hindi available sa araw na iyon
+                if ((ptNear || awayR) && !opts.includeAvoided) return;
                 suggestions.push({
                     brother,
-                    avoid: !!ptNear,
-                    score: Math.max(0, Math.min(100, Math.round(ptNear ? score - 40 : score))),
+                    avoid: !!(ptNear || awayR),
+                    score: Math.max(0, Math.min(100, Math.round(awayR ? score - 60 : ptNear ? score - 40 : score))),
                     totalAssignments: totalForBrother,
                     // rank = atas sa Assignments tab (÷ load) + Students tab + parehong uri sa ±13 linggo (para iba-iba ang atas),
                     //        bawas ang MS preference sa Spiritual Gems at ang ★ preference
@@ -557,7 +566,7 @@ function toggleSundayAssignment(brotherId, thursdayDate) {
                         - (prefDue ? PREF_RANK_BONUS : 0),
                     tier: sp.tier,
                     monthRep: sp.monthRep,
-                    warnings: [...(ptNear ? [`🎤 ${publicTalkText(ptNear)} — avoid for the 10-min talk`] : []), ...sp.notes, ...loadNotes, ...availability.warnings]
+                    warnings: [...(awayR ? [`🚫 ${awayText(awayR)}`] : []), ...(ptNear ? [`🎤 ${publicTalkText(ptNear)} — avoid for the 10-min talk`] : []), ...sp.notes, ...loadNotes, ...availability.warnings]
                 });
             });
 
@@ -685,17 +694,19 @@ function removeBrother(id) {
                             : `<div class="font-semibold text-gray-900">${escHtml(brother.name)}
                                 <button class="stu-x" title="Rename" onclick="startBrotherRename('${brother.id}')">✏️</button>
                                 ${findRosterPersonForBrother(brother) ? '' : `<span class="bro-unlinked" title="No one in the Students-tab Roster has this exact name, so his Students-tab parts (Bible reading, student parts) are not counted for spacing/fairness here. Rename to match the Roster.">⚠ not in Roster</span>`}</div>`}
-                            <div class="text-xs text-gray-500">${selected ? 'Included in assignment picks' : 'Excluded from assignment picks'} • ${getBrotherCategory(brother)}${loadTags(brother)}</div>
+                            <div class="text-xs text-gray-500">${selected ? 'Included in assignment picks' : 'Excluded from assignment picks'} • ${getBrotherCategory(brother)}${loadTags(brother)}${awayBadge(brotherAwayRanges(brother))}</div>
                         </div>
                         <div class="flex gap-2">
                             <button onclick="toggleBrotherAssignmentSelection('${brother.id}')" class="px-3 py-2 rounded-lg text-sm font-semibold ${selected ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-200 text-gray-700'}">
                                 ${selected ? 'Included' : 'Excluded'}
                             </button>
+                            <button onclick="openAwayEditor('b', '${brother.id}')" class="px-3 py-2 rounded-lg text-sm font-semibold bg-gray-100 text-gray-700" title="Not available on some dates">🗓 Away</button>
                             <button onclick="removeBrother('${brother.id}')" class="px-3 py-2 rounded-lg text-sm font-semibold bg-red-100 text-red-700" title="Delete brother">
                                 🗑️ Delete
                             </button>
                         </div>
                     </div>
+                    ${awayEditing && awayEditing.kind === 'b' && awayEditing.id === brother.id ? renderAwayEditor('b', brother.id) : ''}
                     ${renderLoadControls(brother)}
                     <div class="flex items-center justify-between gap-3 mt-2">
                         <div class="text-xs text-gray-600">Eligible for ${eligibleCount}/${ASSIGNMENT_TYPES.length} types${Object.keys(brother.prefer || {}).length ? ` • ★ ${Object.entries(brother.prefer).map(([t, v]) => `${typeLabel(t)} ×${v}`).join(', ')}` : ''}</div>
@@ -902,6 +913,7 @@ function removeBrother(id) {
                 if (!confirmSpecialWeek(date, type)) return;
                 if (!confirmSpacing(brotherId, date, type)) return;
                 if (!confirmPublicTalk(brotherId, type, date)) return; // v80
+                if (!confirmAway(brotherId, date)) return; // v81
 
             // For adding: verify limit (3 per month) before pushing
             const [year, month] = date.split('-');
@@ -1271,7 +1283,7 @@ function removeBrother(id) {
             let totalWeeks = 0;
             for (const { key: m } of gridMonthsList) totalWeeks += thursdaysByMonth[m].length;
 
-            let html = renderNoMeetingBanner() + renderS38ConflictBanner() + renderMsTargetBanner() + renderSpacingBanner() + renderPublicTalkBanner() + '<table class="grid-table grid-v14">';
+            let html = renderNoMeetingBanner() + renderS38ConflictBanner() + renderMsTargetBanner() + renderSpacingBanner() + renderPublicTalkBanner() + renderAwayBanner('grid') + '<table class="grid-table grid-v14">';
             
             // Header row 1: Month names
             html += '<thead><tr><th class="name-cell" rowspan="2">Name</th>';
@@ -1370,7 +1382,7 @@ function removeBrother(id) {
                 const elderOnlyRow = broOnlyRow || readerRow || (requiresElder(null, selectedType) && getBrotherCategory(brother) !== 'Elder');
                 const lockTag = broOnlyRow ? 'CBS Reader only' : readerRow ? 'MS & Brothers only' : 'elder only';
                 const lockTitle = broOnlyRow ? 'Brothers (not Elder/MS): CBS Reader only' : readerRow ? 'CBS Reader goes to ministerial servants and brothers' : 'S-38: elder only for this assignment';
-                html += `<tr class="${elderOnlyRow ? 'row-elder-only' : ''}"><td class="name-cell ${rowClass}" ${elderOnlyRow ? `title="${lockTitle}"` : ''}><span class="gbadge ${bCls}">${bLbl}</span>${brother.name}${brother.departed ? `<span class="elder-only-tag" title="Moved to another congregation">moved ${shortDate(brother.departed)}</span>` : ''}${loadTags(brother)}${countBadge}${elderOnlyRow ? `<span class="elder-only-tag">${lockTag}</span>` : ''}</td>`;
+                html += `<tr class="${elderOnlyRow ? 'row-elder-only' : ''}"><td class="name-cell ${rowClass}" ${elderOnlyRow ? `title="${lockTitle}"` : ''}><span class="gbadge ${bCls}">${bLbl}</span>${brother.name}${brother.departed ? `<span class="elder-only-tag" title="Moved to another congregation">moved ${shortDate(brother.departed)}</span>` : ''}${awayBadge(brotherAwayRanges(brother))}${loadTags(brother)}${countBadge}${elderOnlyRow ? `<span class="elder-only-tag">${lockTag}</span>` : ''}</td>`;
                 
                 for (const { key: m } of gridMonthsList) {
                     thursdaysByMonth[m].forEach(dateStr => {
@@ -1400,6 +1412,7 @@ function removeBrother(id) {
                         const sundayInfo = hasSunday ? ` - ☀️ Weekend: ${[...new Set(weekendEntriesInWeek(dateStr, brother.id).map(e => WEEKEND_ROLES[weekendRoleOf(e)].label))].join(', ')}` : '';
                         // v80: 🎤 kapag 10-min talk ang pinipili at may public talk siya sa Sabadong katabi
                         const ptCell = selectedType === '10 mins talk' && !isNoMeetingWeek(dateStr) ? publicTalkNear(brother.id, dateStr) : null;
+                        const awCell = !isNoMeetingWeek(dateStr) ? brotherAwayOn(brother, dateStr) : null; // v81
                         
                         if (assignmentOnDate || stuOnDate.length) {
                             // v14: puting cell + chip na may code (hindi na buong kulay ang cell)
@@ -1422,9 +1435,9 @@ function removeBrother(id) {
                         
                         const trailStyle = cellClass.startsWith('trail-type') ? ` style="background:${gridTypeStyle(selectedType).trail}"` : '';
                         const what = allOnDate.map(a => typeLabel(a.type)).concat(stuOnDate.map(s => s.label)).join(', ');
-                        html += `<td class="week-cell ${cellClass} ${sundayClass}${dateStr === thisThu ? ' now' : ''}${isNoMeetingWeek(dateStr) ? ' no-mtg' : ''}"${trailStyle} 
+                        html += `<td class="week-cell ${cellClass} ${sundayClass}${dateStr === thisThu ? ' now' : ''}${isNoMeetingWeek(dateStr) ? ' no-mtg' : ''}${awCell ? ' away-cell' : ''}"${trailStyle} 
                             onclick="toggleGridAssignment('${dateStr}', '${selectedType}', '${brother.id}')" 
-                            title="${brother.name} - ${dateStr}${what ? ' (' + what + ')' : trailInfo}${ring ? ' — ⚠ also has a part the meeting before/after' : ''}${sundayInfo}${ptCell ? ' — 🎤 ' + publicTalkText(ptCell) : ''}">${chips}${ptCell ? '<span class="pt-mic">🎤</span>' : ''}</td>`;
+                            title="${brother.name} - ${dateStr}${what ? ' (' + what + ')' : trailInfo}${ring ? ' — ⚠ also has a part the meeting before/after' : ''}${sundayInfo}${ptCell ? ' — 🎤 ' + publicTalkText(ptCell) : ''}${awCell ? ' — 🚫 ' + escHtml(awayText(awCell)) : ''}">${chips}${ptCell ? '<span class="pt-mic">🎤</span>' : ''}</td>`;
                     });
                 }
                 html += `<td class="total-cell">${visibleTotal || ''}</td></tr>`;
@@ -1454,6 +1467,7 @@ function removeBrother(id) {
                 if (!confirmSpecialWeek(date, type)) return;
                 if (!confirmSpacing(brotherId, date, type)) return;
                 if (!confirmPublicTalk(brotherId, type, date)) return; // v80
+                if (!confirmAway(brotherId, date)) return; // v81
 
                 // Check monthly limit
                 const [year, month] = date.split('-');
@@ -3351,15 +3365,6 @@ function wbWeekToThursday(label, ctx) {
         const PERSON_ATAS = ['Elder', 'MS', 'Publisher', 'UB-Publisher', 'Bible Student'];
         // v74: "Bible Student" = naka-enroll sa pulong pero hindi pa mamamahayag (S-38 ¶1). Puwede sa mga bahagi ng estudyante,
         // pero hindi ginagawang "Brother" sa Assignments grid (hal. CBS Reader).
-        const ATAS_ALIASES = {
-            'study': 'Bible Student', 'bible study': 'Bible Student', 'bible student': 'Bible Student', 'student': 'Bible Student',
-            'estudyante': 'Bible Student', 'estudyante sa bibliya': 'Bible Student', 'inaaralan': 'Bible Student',
-            'ub publisher': 'UB-Publisher', 'ubp': 'UB-Publisher', 'unbaptized publisher': 'UB-Publisher', 'di-bautisadong mamamahayag': 'UB-Publisher'
-        };
-        function normAtas(raw) {
-            const s = String(raw || '').trim().toLowerCase();
-            return PERSON_ATAS.find(a => a.toLowerCase() === s) || ATAS_ALIASES[s] || 'Publisher';
-        }
         const HISTORY_WINDOW_WEEKS = 26; // ~6 buwan para sa "pag-uulit" na bilang
 
         let studentSettings = { includeElders: false };
@@ -3604,8 +3609,10 @@ function wbWeekToThursday(label, ctx) {
                 if (s.future.length) { score -= 40; notes.push(`already assigned on ${shortDate(s.future[s.future.length - 1].date)}`); }
                 const adj = adjacentPartNote(p, thursday, hist, ctx);
                 if (adj) { score -= 300; notes.unshift(`⚠ ${adj}`); }
-                const conflict = (used[p.id] || []).length > 0 && p.id !== currentId;
+                let conflict = (used[p.id] || []).length > 0 && p.id !== currentId;
                 if (conflict) { score -= 1000; notes.unshift(`⚠ already has a part this week (${used[p.id].join(', ')})`); }
+                const aw = personAwayOn(p, thursday); // v81
+                if (aw) { notes.unshift(`🚫 ${awayText(aw)}`); if (p.id !== currentId) { score -= 2000; conflict = true; } }
                 return { p, score, info: describeLast(s.lastStudent || s.lastAny, thursday), notes, conflict };
             });
             list.sort((a, b) => b.score - a.score || studentTieBreak(a.p, b.p));
@@ -3642,8 +3649,10 @@ function wbWeekToThursday(label, ctx) {
                 if (s.future.length) { score -= 40; notes.push(`already assigned on ${shortDate(s.future[s.future.length - 1].date)}`); }
                 const adj = adjacentPartNote(p, thursday, hist, ctx);
                 if (adj) { score -= 300; notes.unshift(`⚠ ${adj}`); }
-                const conflict = (used[p.id] || []).length > 0 && p.id !== currentId;
+                let conflict = (used[p.id] || []).length > 0 && p.id !== currentId;
                 if (conflict) { score -= 1000; notes.unshift(`⚠ already has a part this week (${used[p.id].join(', ')})`); }
+                const aw = personAwayOn(p, thursday); // v81
+                if (aw) { notes.unshift(`🚫 ${awayText(aw)}`); if (p.id !== currentId) { score -= 2000; conflict = true; } }
                 return { p, score, info: describeLast(s.lastAny, thursday), notes, conflict };
             });
             list.sort((a, b) => b.score - a.score || studentTieBreak(a.p, b.p));
@@ -3781,93 +3790,6 @@ function wbWeekToThursday(label, ctx) {
             return { added, updated };
         }
 
-        // --- Masterlist (.xlsx) import ---
-        function handleMasterlistImport(event) {
-            const file = event.target.files[0];
-            event.target.value = '';
-            if (!file) return;
-            if (typeof XLSX === 'undefined') { alert('The Excel library did not load. Please refresh the page.'); return; }
-            const reader = new FileReader();
-            reader.onload = e => {
-                try {
-                    const wb = XLSX.read(new Uint8Array(e.target.result), { type: 'array' });
-                    const ws = wb.Sheets['Masterlist'] || wb.Sheets[wb.SheetNames[0]];
-                    const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
-                    const get = (r, ...keys) => {
-                        for (const k of keys) {
-                            const f = Object.keys(r).find(x => x.trim().toLowerCase() === k.toLowerCase());
-                            if (f !== undefined && String(r[f]).trim()) return String(r[f]).trim();
-                        }
-                        return '';
-                    };
-                    const incoming = rows.map(r => {
-                        const atasRaw = get(r, 'Atas', 'Role');
-                        const atas = normAtas(atasRaw);
-                        let gender = normGender(get(r, 'Brother/Sister', 'Kasarian', 'Gender'));
-                        if (!gender && (atas === 'Elder' || atas === 'MS')) gender = 'Brother';
-                        return {
-                            last: get(r, 'Apelyido', 'Last Name'),
-                            first: get(r, 'Pangalan', 'First Name'),
-                            atas,
-                            pioneer: /rp|pioneer/i.test(get(r, 'Pioneer')),
-                            gender,
-                            notes: get(r, 'Notes')
-                        };
-                    }).filter(p => p.last && p.first);
-                    if (incoming.length === 0) throw new Error('No names found. The file needs "Apelyido" (last name) and "Pangalan" (first name) columns.');
-
-                    const keyOf = p => `${normName(p.last)}|${normName(p.first)}`;
-                    const existingByKey = new Map(people.map(p => [keyOf(p), p]));
-                    let toAdd = 0, toUpdate = 0;
-                    incoming.forEach(p => { existingByKey.has(keyOf(p)) ? toUpdate++ : toAdd++; });
-                    const incomingKeys = new Set(incoming.map(keyOf));
-                    const notInFile = people.filter(p => !incomingKeys.has(keyOf(p))).length;
-                    const noGender = incoming.filter(p => !p.gender).length;
-
-                    const msg = `Masterlist: ${incoming.length} name(s)\n\n` +
-                        `• New: ${toAdd}\n• To update (Role, Pioneer, Notes): ${toUpdate}\n` +
-                        (notInFile ? `• In the app but not in the file: ${notInFile} (you can choose to remove them next)\n` : '') +
-                        (noGender ? `\n⚠ ${noGender} have no Brother/Sister in the file. They won't appear in the student lists until it is filled in (you can also do it in the Roster here).\n` : '') +
-                        `\nBrother/Sister values you already set in the app will NOT be overwritten by blanks.\nContinue?`;
-                    if (!confirm(msg)) return;
-
-                    incoming.forEach(p => {
-                        const ex = existingByKey.get(keyOf(p));
-                        if (ex) {
-                            ex.atas = p.atas;
-                            ex.pioneer = p.pioneer;
-                            ex.notes = p.notes;
-                            if (p.gender) ex.gender = p.gender;
-                        } else {
-                            people.push({ id: `person-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ...p, active: true });
-                        }
-                    });
-                    // v21: mga nasa app pero wala na sa Masterlist — puwedeng alisin (kasama ang pangalan nila sa mga susunod na bahagi)
-                    const gone = people.filter(p => !incomingKeys.has(keyOf(p)));
-                    let removedTxt = '';
-                    if (gone.length && confirm(`${gone.length} name(s) are in the app but NOT in this Masterlist:\n\n` +
-                        gone.map(p => `• ${personLabel(p)} (${p.atas})`).join('\n') +
-                        `\n\nRemove them from the roster?\n` +
-                        `Their names are cleared from upcoming Students-tab parts (from next week on) so you can pick someone else. ` +
-                        `This week and past weeks keep the name.\n\nCancel = keep them.`)) {
-                        const r = removePeopleFromRoster(gone.map(p => p.id));
-                        removedTxt = `\n\nRemoved ${r.removed} name(s) from the roster.` +
-                            (r.cleared.length ? `\nCleared from upcoming parts — pick a new name:\n` + r.cleared.map(c => `• ${c}`).join('\n') : '') +
-                            (r.brothers.length ? `\n\nStill in the Assignments grid (remove in 🎯 Manage Selection if needed): ${r.brothers.join(', ')}` : '');
-                    }
-                    const sync = syncBrothersFromPeople();
-                    refreshBrotherCategories();
-                    saveData();
-                    saveMeetingEditorData();
-                    render();
-                    alert(`Masterlist imported!\n\n${toAdd} new, ${toUpdate} updated. Roster now: ${people.length}.\nAssignments grid: ${sync.added} Elder/MS added, ${sync.updated} category update(s).` + removedTxt);
-                } catch (err) {
-                    alert('Error importing the Masterlist: ' + err.message);
-                }
-            };
-            reader.onerror = () => alert('Could not read the file. Please try again.');
-            reader.readAsArrayBuffer(file);
-        }
 
 
         // v75: i-export ang buong roster bilang Excel (sa backups folder), ayon sa kasalukuyang sort
@@ -3877,7 +3799,7 @@ function wbWeekToThursday(label, ctx) {
             const hist = buildStudentHistory();
             const today = manilaTodayISO();
             const list = sortedRoster(people);
-            const head = ['#', 'First Name', 'Last Name', 'Role', 'Pioneer', 'Brother/Sister', 'Active', 'Notes', 'Last part (as Student)', 'Last role'];
+            const head = ['#', 'First Name', 'Last Name', 'Role', 'Pioneer', 'Brother/Sister', 'Active', 'Not available', 'Notes', 'Last part (as Student)', 'Last role'];
             const data = [head.map(t => xlCell(t, { bg: '1E3A5F', fg: 'FFFFFF', b: 1, al: 'center' }))];
             const roleBg = a => a === 'Elder' ? 'DBEAFE' : a === 'MS' ? 'CCFBF1' : a === 'Bible Student' ? 'FEF3C7' : null;
             list.forEach((p, i) => {
@@ -3896,14 +3818,15 @@ function wbWeekToThursday(label, ctx) {
                     xlCell(p.pioneer ? 'RP' : '', { bg, fg, al: 'center' }),
                     xlCell(p.gender || '', { bg: p.gender ? bg : 'FEF2F2', fg, al: 'center' }),
                     xlCell(off ? 'No' : 'Yes', { bg, fg, al: 'center' }),
+                    xlCell(upcomingAway(awayRangesOf(p)).map(r => awayRangeText(r) + (r.note ? ` (${r.note})` : '')).join('; '), { bg, fg }),
                     xlCell(p.notes || '', { bg, fg, wrap: true }),
                     xlCell(ls ? `${kind(ls)} · ${xlDate(ls.date)}` : '', { bg, fg }),
                     xlCell(la ? `${roleLabel(la.role)} · ${kind(la)} · ${xlDate(la.date)}` : '', { bg, fg })
                 ]);
             });
             const ws = XLSX.utils.aoa_to_sheet(data);
-            ws['!cols'] = [{ wch: 5 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 8 }, { wch: 14 }, { wch: 8 }, { wch: 30 }, { wch: 34 }, { wch: 40 }];
-            ws['!autofilter'] = { ref: `A1:J${data.length}` };
+            ws['!cols'] = [{ wch: 5 }, { wch: 16 }, { wch: 16 }, { wch: 14 }, { wch: 8 }, { wch: 14 }, { wch: 8 }, { wch: 22 }, { wch: 30 }, { wch: 34 }, { wch: 40 }];
+            ws['!autofilter'] = { ref: `A1:K${data.length}` };
             ws['!views'] = [{ state: 'frozen', ySplit: 1 }];
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'Roster');
@@ -3925,7 +3848,7 @@ function wbWeekToThursday(label, ctx) {
         // Hindi binubura ang brother record (para lumabas pa rin ang pangalan sa mga nakaraang linggo); minamarkahan lang ng `departed`.
         function movedArchive() { if (!Array.isArray(studentSettings.movedAway)) studentSettings.movedAway = []; return studentSettings.movedAway; }
         function isDepartedOn(b, weekKey) { return !!(b && b.departed && meetingISO(weekKey) >= b.departed); }
-        function moveAwayPlan(personId, brotherId) {
+        function moveAwayPlan(personId, brotherId, range) {
             const today = manilaTodayISO();
             const p = personId ? getPerson(personId) : null;
             const b = brotherId ? brothers.find(x => x.id === brotherId)
@@ -3933,7 +3856,8 @@ function wbWeekToThursday(label, ctx) {
             const nameKeys = new Set([p && personName(p), p && personLabel(p), p && `${p.last} ${p.first}`, b && b.name]
                 .filter(Boolean).map(n => normName(n)).filter(Boolean));
             const isName = n => !!n && nameKeys.has(normName(n));
-            const isFutureWeek = k => meetingISO(k) >= today;
+            // v81: may `range` → mga pulong lang sa loob ng panahong iyon (para sa "hindi available")
+            const isFutureWeek = k => { const d = meetingISO(k); return d >= today && (!range || (d >= range.from && d <= range.to)); };
             const clearedGrid = assignments.filter(a => b && a.brotherId === b.id && isFutureWeek(a.date));
             const keptGrid = assignments.filter(a => b && a.brotherId === b.id && !isFutureWeek(a.date)).length;
             const clearedSunday = sundayAssignments.filter(sa => b && sa.brotherId === b.id && sa.date >= today);
@@ -4287,6 +4211,291 @@ function wbWeekToThursday(label, ctx) {
                 `\n\nUndo with ↩ Undo Last (Assignments tab).`);
         }
 
+
+        // ==================== v81: Hindi available (may petsa) ====================
+        // Naka-save sa tao sa Roster (p.away = [{from, to, note}]); para sa brother na wala sa Roster, sa brother mismo.
+        // Sa mga petsang iyon: hindi siya isinasama ng Auto-Assign at ng mga pick list; kusang bumabalik pagkatapos.
+        let awayEditing = null; // { kind: 'p' | 'b', id }
+        function awayRangesOf(o) { return o && Array.isArray(o.away) ? o.away : []; }
+        function brotherAwayRanges(b) { if (!b) return []; const p = findRosterPersonForBrother(b); return awayRangesOf(p).concat(awayRangesOf(b)); }
+        function awayHit(ranges, thursday) { const d = meetingISO(thursday); return ranges.find(r => r.from <= d && d <= r.to) || null; }
+        function personAwayOn(p, thursday) { return awayHit(awayRangesOf(p), thursday); }
+        function brotherAwayOn(b, thursday) { return awayHit(brotherAwayRanges(b), thursday); }
+        function awayRangeText(r) { return r.from === r.to ? shortDate(r.from) : `${shortDate(r.from)}–${shortDate(r.to)}`; }
+        function awayText(r) { return `Not available ${awayRangeText(r)}${r.note ? ` (${r.note})` : ''}`; }
+        function upcomingAway(ranges) { const t = manilaTodayISO(); return ranges.filter(r => r.to >= t).sort((a, b) => a.from.localeCompare(b.from)); }
+        function awayBadge(ranges) {
+            const up = upcomingAway(ranges);
+            if (!up.length) return '';
+            const t = manilaTodayISO();
+            const now = up.find(r => r.from <= t);
+            return `<span class="away-badge" title="${escHtml(up.map(awayText).join('\n'))}">🚫 ${now ? `away until ${shortDate(now.to)}` : awayRangeText(up[0])}${up.length > 1 ? ` +${up.length - 1}` : ''}</span>`;
+        }
+        // kanino naka-save: ang tao sa Roster kung mayroon, kung wala ang brother
+        function awayOwner(kind, id) {
+            if (kind === 'p') return getPerson(id);
+            const b = brothers.find(x => x.id === id);
+            return b ? (findRosterPersonForBrother(b) || b) : null;
+        }
+        function awayOwnerName(o) { return o ? (o.first !== undefined ? personLabel(o) : o.name) : ''; }
+        function openAwayEditor(kind, id) {
+            awayEditing = awayEditing && awayEditing.kind === kind && awayEditing.id === id ? null : { kind, id };
+            if (kind === 'p') renderStudentsView(); else renderAssignmentSelectionModal();
+        }
+        function closeAwayEditor() { const k = awayEditing && awayEditing.kind; awayEditing = null; if (k === 'b') renderAssignmentSelectionModal(); else renderStudentsView(); }
+        function renderAwayEditor(kind, id) {
+            const o = awayOwner(kind, id);
+            if (!o) return '';
+            const up = upcomingAway(awayRangesOf(o));
+            const viaRoster = kind === 'b' && o.first !== undefined;
+            return `<div class="away-ed">
+                <div class="away-ed-h">🗓 Not available — ${escHtml(awayOwnerName(o))}${viaRoster ? ' <span class="stu-muted">(saved in the Roster)</span>' : ''}</div>
+                ${up.length ? `<div class="away-list">${up.map(r => {
+                    const i = awayRangesOf(o).indexOf(r);
+                    return `<span class="away-item">${escHtml(awayRangeText(r))}${r.note ? ` · ${escHtml(r.note)}` : ''}<button class="stu-x" title="Remove" onclick="removeAway('${kind}', '${id}', ${i})">✕</button></span>`;
+                }).join('')}</div>` : '<div class="stu-muted" style="font-size:12px">No dates yet.</div>'}
+                <div class="away-form">
+                    <label>From <input type="date" id="awayFrom-${kind}" value="${manilaTodayISO()}"></label>
+                    <label>To <input type="date" id="awayTo-${kind}"></label>
+                    <input type="text" id="awayNote-${kind}" placeholder="Reason (optional), e.g. probinsiya">
+                    <button class="btn-primary text-sm" onclick="saveAway('${kind}', '${id}')">+ Add</button>
+                    <button class="btn-secondary text-sm" onclick="closeAwayEditor()">Close</button>
+                </div>
+                <div class="stu-hint">On these dates they are left out of Auto-Assign and the pick lists, then come back by themselves. The date is the meeting day.</div>
+            </div>`;
+        }
+        // mga bahagi niya sa loob ng panahon (mula ngayon) — gamit ang parehong paghahanap ng moved-away
+        function awayPlan(o, range) {
+            const isPerson = o && o.first !== undefined;
+            return moveAwayPlan(isPerson ? o.id : null, isPerson ? null : o.id, range);
+        }
+        function applyAwayClear(plan) {
+            const { p, b, isName, isFutureWeek } = plan;
+            Object.keys(meetingEditorData).forEach(key => {
+                const m = key.match(/^week_(\d{4}-\d{2}-\d{2})$/);
+                const md = meetingEditorData[key];
+                if (!m || !md || typeof md !== 'object' || !isFutureWeek(m[1])) return;
+                const hit = (id, name) => (p && id === p.id) || isName(name);
+                if (hit(md.bibleReadingId, md.bibleReadingName)) { md.bibleReadingName = ''; md.bibleReadingId = ''; }
+                (md.ministryParts || []).forEach(pt => {
+                    if (hit(pt.studentId, pt.name)) { pt.name = ''; pt.studentId = ''; }
+                    if (hit(pt.assistantId, pt.assistant)) { pt.assistant = ''; pt.assistantId = ''; }
+                });
+                (md.livingParts || []).forEach(pt => { if (isName(pt.name)) pt.name = ''; });
+                Object.keys(md).filter(f => /^pamumuhayName\d+$/.test(f)).forEach(f => { if (isName(md[f])) md[f] = ''; });
+            });
+            if (b) { const gone = new Set(plan.clearedGrid.map(a => a.id)); assignments = assignments.filter(a => !gone.has(a.id)); }
+        }
+        function saveAway(kind, id) {
+            const o = awayOwner(kind, id);
+            if (!o) return;
+            const from = (document.getElementById(`awayFrom-${kind}`) || {}).value || '';
+            let to = (document.getElementById(`awayTo-${kind}`) || {}).value || '';
+            const note = ((document.getElementById(`awayNote-${kind}`) || {}).value || '').trim();
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) { alert('Choose the first day they are not available.'); return; }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(to)) to = from;
+            if (to < from) { alert('"To" is before "From". Check the dates.'); return; }
+            const today = manilaTodayISO();
+            if (to < today) { alert('That time is already over.'); return; }
+            pushAssignmentUndoState(true);
+            o.away = awayRangesOf(o).filter(r => r.to >= today); // tanggalin ang mga lumipas na
+            o.away.push({ from, to, note });
+            o.away.sort((a, b) => a.from.localeCompare(b.from));
+            const plan = awayPlan(o, { from, to });
+            const parts = [
+                ...plan.clearedGrid.map(a => ({ d: a.date, t: typeLabel(a.type) })),
+                ...plan.stu.map(s => ({ d: s.week, t: s.what }))
+            ].sort((x, y) => x.d.localeCompare(y.d));
+            let cleared = 0;
+            if (parts.length && confirm(`${awayOwnerName(o)} is not available ${awayRangeText({ from, to })}, but has ${parts.length} part(s) in that time:\n\n` +
+                parts.slice(0, 12).map(u => `   • ${shortDate(u.d)} — ${u.t}`).join('\n') + (parts.length > 12 ? `\n   …and ${parts.length - 12} more` : '') +
+                `\n\nClear them so you can give them to someone else?\n(Cancel = keep them; a warning will show until you change them.)`)) {
+                applyAwayClear(plan);
+                cleared = parts.length;
+            }
+            saveData();
+            saveMeetingEditorData();
+            render();
+            if (kind === 'b') renderAssignmentSelectionModal();
+            appToast(`🗓 ${awayOwnerName(o)}: ${awayText({ from, to, note })}.` +
+                (cleared ? `\n${cleared} part(s) cleared — reassign them (✨ Auto-Assign or by hand).` : parts.length ? `\n${parts.length} part(s) kept — see the warning.` : '') +
+                `\nThey come back by themselves after ${shortDate(to)}.`, 'ok', 12000);
+        }
+        function removeAway(kind, id, idx) {
+            const o = awayOwner(kind, id);
+            if (!o || !awayRangesOf(o)[idx]) return;
+            o.away.splice(idx, 1);
+            saveData();
+            render();
+            if (kind === 'b') renderAssignmentSelectionModal();
+        }
+        function confirmAway(brotherId, date) {
+            const b = brothers.find(x => x.id === brotherId);
+            const r = brotherAwayOn(b, date);
+            if (!r) return true;
+            return confirm(`${b.name} is ${awayText(r).replace(/^Not/, 'not')}.\n\nAssign anyway?`);
+        }
+        // mga darating na bahagi ng taong hindi available sa araw na iyon
+        function findAwayConflicts() {
+            const fromThu = thursdayOfWeek(manilaTodayISO());
+            const grid = assignments.filter(a => a.date >= fromThu && !isNoMeetingWeek(a.date))
+                .map(a => ({ a, b: brothers.find(x => x.id === a.brotherId) }))
+                .map(c => ({ ...c, r: c.b ? brotherAwayOn(c.b, c.a.date) : null })).filter(c => c.r)
+                .sort((x, y) => x.a.date.localeCompare(y.a.date));
+            const stu = [];
+            Object.keys(meetingEditorData).forEach(key => {
+                const m = key.match(/^week_(\d{4}-\d{2}-\d{2})$/);
+                if (!m || m[1] < fromThu || isNoMeetingWeek(m[1])) return;
+                const md = meetingEditorData[key] || {};
+                const chk = (id, name, what) => {
+                    const p = (id && getPerson(id)) || findPersonByName(name);
+                    const r = p ? personAwayOn(p, m[1]) : null;
+                    if (r) stu.push({ thu: m[1], p, r, what });
+                };
+                chk(md.bibleReadingId, md.bibleReadingName, 'Bible Reading');
+                (md.ministryParts || []).forEach(pt => {
+                    if (isLeaderKind(getPartKind(pt))) return;
+                    chk(pt.studentId, pt.name, titleText(pt.title) || 'Student part');
+                    chk(pt.assistantId, pt.assistant, `${titleText(pt.title) || 'Student part'} (assistant)`);
+                });
+            });
+            stu.sort((x, y) => x.thu.localeCompare(y.thu));
+            return { grid, stu };
+        }
+        function renderAwayBanner(which) {
+            const c = findAwayConflicts();
+            const list = which === 'grid' ? c.grid : c.stu;
+            if (!list.length) return '';
+            const items = which === 'grid'
+                ? list.map(x => `<li>${shortDate(x.a.date)} ${escHtml(typeLabel(x.a.type))}: ${escHtml(x.b.name)} — ${escHtml(awayText(x.r))}</li>`)
+                : list.map(x => `<li>${shortDate(x.thu)} ${escHtml(x.what)}: ${escHtml(personLabel(x.p))} — ${escHtml(awayText(x.r))}</li>`);
+            return `<div class="s38-banner">🚫 <b>${list.length} upcoming part${list.length === 1 ? '' : 's'}</b> ${list.length === 1 ? 'is' : 'are'} given to someone who is not available that day
+                <ul class="s38-list" style="margin-left:18px;list-style:disc">${items.slice(0, 10).join('')}${list.length > 10 ? `<li>…and ${list.length - 10} more</li>` : ''}</ul>
+                <button class="btn-primary text-sm" onclick="${which === 'grid' ? 'fixAwayGridConflicts()' : 'clearAwayStudentConflicts()'}">${which === 'grid' ? '🔁 Give these to someone else' : '🧹 Clear these parts'}</button>
+                ${which === 'grid' ? '' : '<span class="text-xs text-gray-600" style="margin-left:8px">Then use ✨ Auto-Assign or pick by hand.</span>'}</div>`;
+        }
+        function fixAwayGridConflicts() {
+            const list = findAwayConflicts().grid;
+            if (!list.length) return;
+            const backup = JSON.parse(JSON.stringify(assignments));
+            const plan = [];
+            list.forEach(c => {
+                assignments = assignments.filter(x => x.id !== c.a.id);
+                const sug = getSuggestionsForSlot(c.a.date, c.a.type) || [];
+                const pick = sug.find(s => s.tier < 2 && s.brother.id !== c.a.brotherId) || sug.find(s => s.brother.id !== c.a.brotherId);
+                plan.push({ c, to: pick ? pick.brother : null });
+                if (pick) assignments.push({ ...c.a, id: `tmp-${Math.random()}`, brotherId: pick.brother.id }); else assignments.push(c.a);
+            });
+            assignments = backup;
+            const moves = plan.filter(p => p.to), stuck = plan.filter(p => !p.to);
+            if (!moves.length) { alert('No other brother is available for these weeks. Change them by hand in the grid.'); return; }
+            if (!confirm(`Give these parts to someone else?\n\n` + moves.map(p => `• ${shortDate(p.c.a.date)} ${typeLabel(p.c.a.type)}: ${p.c.b.name} → ${p.to.name}`).join('\n') +
+                (stuck.length ? `\n\nNo one else is free for: ${stuck.map(p => `${shortDate(p.c.a.date)} ${typeLabel(p.c.a.type)}`).join(', ')} (left as is).` : ''))) return;
+            pushAssignmentUndoState();
+            moves.forEach(p => {
+                assignments = assignments.filter(x => x.id !== p.c.a.id);
+                assignments.push({ ...p.c.a, id: `assignment-${Date.now()}-${Math.random()}`, brotherId: p.to.id });
+            });
+            saveData();
+            render();
+            appToast(`Changed ${moves.length} part(s). Re-export the S-140 for those weeks if it was already shared.`, 'ok');
+        }
+        function clearAwayStudentConflicts() {
+            const list = findAwayConflicts().stu;
+            if (!list.length) return;
+            if (!confirm(`Clear these ${list.length} student part(s)?\n\n` + list.slice(0, 12).map(x => `• ${shortDate(x.thu)} ${x.what}: ${personLabel(x.p)}`).join('\n'))) return;
+            pushAssignmentUndoState(true);
+            list.forEach(x => {
+                const md = getWeekData(x.thu);
+                const hit = (id, name) => id === x.p.id || normName(name) === normName(personName(x.p));
+                if (hit(md.bibleReadingId, md.bibleReadingName)) { md.bibleReadingName = ''; md.bibleReadingId = ''; }
+                (md.ministryParts || []).forEach(pt => {
+                    if (hit(pt.studentId, pt.name)) { pt.name = ''; pt.studentId = ''; }
+                    if (hit(pt.assistantId, pt.assistant)) { pt.assistant = ''; pt.assistantId = ''; }
+                });
+            });
+            saveMeetingEditorData();
+            renderStudentsView();
+            appToast(`Cleared ${list.length} student part(s). Use ✨ Auto-Assign or pick by hand.`, 'ok');
+        }
+
+
+        // ==================== v81: Tala ng S-89 na naibigay na ====================
+        // Naka-save sa bahagi mismo (part.s89Given / md.bibleS89Given = { who, on }). Ang "who" ay ang pangalan ng estudyante|assistant
+        // noong ibinigay — kapag nagbago ang pangalan, hindi na ito bilang na naibigay (kailangan ng bagong slip).
+        const S89_GIVE_DAYS = 21; // S-38: ibigay nang hindi bababa sa 3 linggo bago ang pulong
+        function s89Holder(thu, slot) {
+            const md = getWeekData(thu);
+            if (slot === 'bible') return { md, get: () => md.bibleS89Given, set: v => { if (v) md.bibleS89Given = v; else delete md.bibleS89Given; } };
+            const pt = (md.ministryParts || [])[slot];
+            return pt ? { md, get: () => pt.s89Given, set: v => { if (v) pt.s89Given = v; else delete pt.s89Given; } } : null;
+        }
+        function s89WhoKey(slip) { return normName(slip.student) + '|' + normName(slip.assistant || ''); }
+        function s89SlipFor(thu, slot) { return collectS89SlipsForWeek(thu).slips.find(s => String(s.slot) === String(slot)) || null; }
+        // { given, on, stale } — stale = naibigay na pero nagbago ang pangalan pagkatapos
+        function s89Status(thu, slot) {
+            const sl = s89SlipFor(thu, slot);
+            const hd = s89Holder(thu, slot);
+            const g = hd && hd.get();
+            if (!sl || !g) return { given: false, stale: false, slip: sl };
+            const same = g.who === s89WhoKey(sl);
+            return { given: same, on: g.on, stale: !same, slip: sl };
+        }
+        function setS89Given(thu, slot, checked) {
+            const sl = s89SlipFor(thu, slot), hd = s89Holder(thu, slot);
+            if (!sl || !hd) return;
+            hd.set(checked ? { who: s89WhoKey(sl), on: manilaTodayISO() } : null);
+            saveMeetingEditorData();
+            renderStudentsView();
+        }
+        function toggleWeekS89Given(thu) {
+            const slips = collectS89SlipsForWeek(thu).slips;
+            if (!slips.length) return;
+            const all = slips.every(sl => s89Status(thu, sl.slot).given);
+            slips.forEach(sl => { const hd = s89Holder(thu, sl.slot); if (hd) hd.set(all ? null : { who: s89WhoKey(sl), on: manilaTodayISO() }); });
+            saveMeetingEditorData();
+            renderStudentsView();
+            appToast(all ? `Unmarked the S-89 slips for ${shortDate(thu)}.` : `✓ Marked ${slips.length} S-89 slip(s) for ${shortDate(thu)} as given.`, 'ok', 5000);
+        }
+        function s89GivenControl(thu, slot) {
+            const st = s89Status(thu, slot);
+            if (!st.slip) return '';
+            const d = daysUntil(thu);
+            const late = !st.given && d >= 0 && d < S89_GIVE_DAYS;
+            const slotArg = slot === 'bible' ? `'bible'` : slot;
+            return `<label class="s89-given${st.given ? ' is-given' : late ? ' is-late' : ''}" title="Tick when the S-89 slip has been given to the student">
+                <input type="checkbox" ${st.given ? 'checked' : ''} onchange="setS89Given('${thu}', ${slotArg}, this.checked)">
+                ${st.given ? `Slip given ${shortDate(st.on)}` : st.stale ? '⚠ name changed — give the new slip' : late ? `⏰ Slip not given (${d} day${d === 1 ? '' : 's'} left)` : 'Slip given'}</label>`;
+        }
+        function weekS89Summary(thu) {
+            const slips = collectS89SlipsForWeek(thu).slips;
+            if (!slips.length) return '';
+            const n = slips.filter(sl => s89Status(thu, sl.slot).given).length;
+            const all = n === slips.length;
+            return `<button class="stu-s89wk${all ? ' s89-all' : ''}" title="${all ? 'All slips given — click to unmark' : 'Mark every slip of this week as given'}" onclick="toggleWeekS89Given('${thu}')">${all ? '✓ All slips given' : `✓ ${n}/${slips.length} given`}</button>`;
+        }
+        // mga slip na hindi pa naibibigay para sa mga pulong sa loob ng 3 linggo (lahat ng buwan)
+        function findLateS89() {
+            const out = [];
+            const fromThu = thursdayOfWeek(manilaTodayISO());
+            Object.keys(meetingEditorData).forEach(key => {
+                const m = key.match(/^week_(\d{4}-\d{2}-\d{2})$/);
+                if (!m || m[1] < fromThu || isNoMeetingWeek(m[1])) return;
+                const d = daysUntil(m[1]);
+                if (d < 0 || d >= S89_GIVE_DAYS) return;
+                collectS89SlipsForWeek(m[1]).slips.forEach(sl => { const st = s89Status(m[1], sl.slot); if (!st.given) out.push({ thu: m[1], sl, d, stale: st.stale }); });
+            });
+            return out.sort((a, b) => a.thu.localeCompare(b.thu) || a.sl.partNo - b.sl.partNo);
+        }
+        function renderS89LateBanner() {
+            const list = findLateS89();
+            if (!list.length) return '';
+            return `<div class="s38-banner">🧾 <b>${list.length} S-89 slip${list.length === 1 ? '' : 's'}</b> not given yet for meetings in the next 3 weeks (S-38: give them 3 weeks ahead)
+                <ul class="s38-list" style="margin-left:18px;list-style:disc">${list.slice(0, 12).map(x =>
+                    `<li>${meetingDayName(x.thu).slice(0, 3)} ${shortDate(x.thu)} #${x.sl.partNo} ${escHtml(x.sl.student)}${x.sl.assistant ? ' & ' + escHtml(x.sl.assistant) : ''} — ${x.d} day${x.d === 1 ? '' : 's'} left${x.stale ? ' · name changed after the slip was given' : ''}</li>`).join('')}${list.length > 12 ? `<li>…and ${list.length - 12} more</li>` : ''}</ul>
+                <span class="text-xs">Tick "Slip given" on each part once it is handed out (or ✓ on the week bar).</span></div>`;
+        }
+
         // --- Render ---
         function renderStudentsView() {
             studentShuffleKey = null;
@@ -4322,6 +4531,8 @@ function wbWeekToThursday(label, ctx) {
             }
             if (rosterOpen) html += renderRosterPanel();
             html += renderStudentIssuesBanner();
+            html += renderAwayBanner('students'); // v81
+            html += renderS89LateBanner(); // v81
             html += renderNoMeetingBanner();
 
             thursdays.forEach(thursday => { html += renderStudentWeek(thursday); });
@@ -4334,7 +4545,7 @@ function wbWeekToThursday(label, ctx) {
             const dateLabel = new Date(dispISO(thursday) + 'T12:00:00+08:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
             const wt = getWeekType(thursday);
             const noMtg = WEEK_TYPES[wt].noMeeting;
-            const wkBtn = noMtg ? '' : `<button class="stu-s89wk" title="Make the S-89 slips for this week only" onclick="exportS89For('${thursday}', undefined, this)">🧾 S-89 this week</button>`;
+            const wkBtn = noMtg ? '' : `<button class="stu-s89wk" title="Make the S-89 slips for this week only" onclick="exportS89For('${thursday}', undefined, this)">🧾 S-89 this week</button>` + weekS89Summary(thursday); // v81
             let h = `<div class="stu-week"><div class="stu-weekbar"><span>${dateLabel}</span><span class="stu-weekbar-r">${escHtml(md.bibleReading || '')}${wkBtn}</span></div>`;
             if (noMtg) {
                 return h + `<div class="stu-empty">🚫 No meeting — ${escHtml(weekTypeText(thursday))} (set in the Schedule Editor).</div></div>`;
@@ -4396,6 +4607,7 @@ function wbWeekToThursday(label, ctx) {
                 }
             }
             h += s89One + `</div>`;
+            if (s89One) h += s89GivenControl(thursday, slot); // v81
             if (typedName && !studentId) {
                 h += `<div class="stu-hint">Typed in the Schedule Editor: "${escHtml(typedName)}" (not matched to the roster, so it won't count in history)</div>`;
             }
@@ -4430,7 +4642,7 @@ function wbWeekToThursday(label, ctx) {
                 const fmt = e => e ? `${escHtml(STUDENT_KINDS[e.kind]?.short || e.kind)} · ${shortDate(e.date)} (${weeksAgo(e.date, today)})` : '<span class="stu-muted">—</span>';
                 if (editingPersonId === p.id) { h += renderPersonEditRow(p); return; }
                 h += `<tr class="${p.active === false ? 'stu-inactive' : ''}">
-                    <td>${escHtml(p.first)}${p.pioneer ? ' <span class="stu-badge">RP</span>' : ''}${p.notes ? `<div class="stu-note">${escHtml(p.notes)}</div>` : ''}</td><td>${escHtml(p.last)}</td>
+                    <td>${escHtml(p.first)}${p.pioneer ? ' <span class="stu-badge">RP</span>' : ''}${awayBadge(awayRangesOf(p))}${p.notes ? `<div class="stu-note">${escHtml(p.notes)}</div>` : ''}</td><td>${escHtml(p.last)}</td>
                     <td><select onchange="setPersonAtas('${p.id}', this.value)">${PERSON_ATAS.map(a => `<option ${a === p.atas ? 'selected' : ''}>${a}</option>`).join('')}</select></td>
                     <td><input type="checkbox" title="Regular Pioneer" ${p.pioneer ? 'checked' : ''} onchange="setPersonPioneer('${p.id}', this.checked)"></td>
                     <td><select onchange="setPersonGender('${p.id}', this.value)" class="${p.gender ? '' : 'stu-missing'}">
@@ -4440,7 +4652,8 @@ function wbWeekToThursday(label, ctx) {
                     <td><input type="checkbox" ${p.active !== false ? 'checked' : ''} onchange="setPersonActive('${p.id}', this.checked)"></td>
                     <td>${fmt(ls)}</td>
                     <td>${la ? `${escHtml(roleLabel(la.role))} · ${escHtml(STUDENT_KINDS[la.kind]?.short || la.kind)}` : '<span class="stu-muted">—</span>'}</td>
-                    <td class="stu-actions"><button class="stu-x" title="Edit name / notes" onclick="startPersonEdit('${p.id}')">✏️</button><button class="stu-x" title="Moved to another congregation — remove everywhere (upcoming parts become empty, past parts stay)" onclick="removePerson('${p.id}')">🗑</button></td></tr>`;
+                    <td class="stu-actions"><button class="stu-x" title="Not available on some dates (e.g. away, sick)" onclick="openAwayEditor('p', '${p.id}')">🗓</button><button class="stu-x" title="Edit name / notes" onclick="startPersonEdit('${p.id}')">✏️</button><button class="stu-x" title="Moved to another congregation — remove everywhere (upcoming parts become empty, past parts stay)" onclick="removePerson('${p.id}')">🗑</button></td></tr>`;
+                if (awayEditing && awayEditing.kind === 'p' && awayEditing.id === p.id) h += `<tr><td colspan="9">${renderAwayEditor('p', p.id)}</td></tr>`; // v81
             });
             h += `</tbody></table>
                 <div class="stu-add">
@@ -4479,7 +4692,7 @@ function wbWeekToThursday(label, ctx) {
         let meetingSettings = { congName: 'Pansol Congregation', startTime: '18:45', openingMin: 5, middleMin: 4, closingMin: 5, counselMin: 1, msMayChair: false, anchorClosing: true, msTalkMax: 2, msLivingMin: 1, brotherPairs: 2, meetingDay: 2, meetingDayFrom: '2026-11-16' }; // v68: Martes ang pulong (simula linggo ng Nob 16, 2026)
         let msPanelOpen = false;
 
-        function saveMeetingSettings() { localStorage.setItem('nc_meetingSettings', JSON.stringify(meetingSettings)); syncMarkDirty(); }
+        function saveMeetingSettings() { localStorage.setItem('nc_meetingSettings', JSON.stringify(meetingSettings)); syncMarkDirty(); if (typeof updateAppTitle === 'function') updateAppTitle(); }
         function loadMeetingSettings() {
             try { const s = JSON.parse(localStorage.getItem('nc_meetingSettings') || '{}'); meetingSettings = { ...meetingSettings, ...s }; } catch (e) {}
             // Pangalan ng kongregasyon: kung wala pa, o kung luma pang placeholder ("New Congregation", atbp.),
@@ -6367,11 +6580,11 @@ function removePerson(id) {
         }
 
         // ==================== v9: Fairness dashboard ====================
-        let fairState = { view: 'students', months: 6, includeFuture: true, gender: 'all', sort: 'waiting', brSort: 'total' };
+        let fairState = { view: 'students', months: 6, includeFuture: true, gender: 'all', sort: 'waiting', brSort: 'total', weekend: true };
         const FAIR_WAIT_WEEKS = 8;
 
         function setFair(field, value) {
-            fairState[field] = field === 'months' ? parseInt(value, 10) : field === 'includeFuture' ? !!value : value;
+            fairState[field] = field === 'months' ? parseInt(value, 10) : (field === 'includeFuture' || field === 'weekend') ? !!value : value;
             renderFairnessView();
         }
         function fairPeriod() {
@@ -6471,17 +6684,25 @@ function removePerson(id) {
             const nowThu = thursdayOfWeek(today);
             const hist = buildStudentHistory();
             const counted = assignments.filter(a => !isNoMeetingWeek(a.date));
+            // v81: weekend (public talk, chairman, WT reader, prayer) — mula sa ☀️ Weekend tab
+            const withWk = fairState.weekend !== false;
+            const wkAll = sundayAssignments.filter(sa => !isNoMeetingWeek(thursdayOfWeek(sa.date)) || WEEKEND_ROLES[weekendRoleOf(sa)].talk);
             const rows = pool.map(b => {
                 const mine = counted.filter(a => a.brotherId === b.id);
                 const inP = mine.filter(a => a.date >= from && a.date <= to);
+                const wkMine = wkAll.filter(sa => sa.brotherId === b.id);
+                const wkIn = wkMine.filter(sa => sa.date >= from && sa.date <= to);
+                const wkBy = {};
+                wkIn.forEach(sa => { const r = weekendRoleOf(sa); wkBy[r] = (wkBy[r] || 0) + 1; });
                 const byType = {};
                 inP.forEach(a => { byType[a.type] = (byType[a.type] || 0) + 1; });
-                const pastDates = mine.map(a => a.date).filter(d => d <= today).sort();
-                const futureDates = mine.map(a => a.date).filter(d => d > today).sort();
+                const allDates = mine.map(a => meetingISO(a.date)).concat(withWk ? wkMine.map(sa => sa.date) : []);
+                const pastDates = allDates.filter(d => d <= today).sort();
+                const futureDates = allDates.filter(d => d > today).sort();
                 const person = findPersonByName(b.name);
                 const stuN = person ? (hist[person.id] || []).filter(e => e.date >= from && e.date <= to).length : 0;
                 const last = pastDates[pastDates.length - 1] || null;
-                return { b, total: inP.length, byType, last, next: futureDates[0] || null, stuN, since: last ? weeksBetween(last, nowThu) : null };
+                return { b, total: inP.length + (withWk ? wkIn.length : 0), mid: inP.length, wk: wkIn.length, wkBy, byType, last, next: futureDates[0] || null, stuN, since: last ? weeksBetween(last, nowThu) : null };
             });
             const active = rows.filter(r => r.total > 0);
             const avg = active.length ? rows.reduce((s, r) => s + r.total, 0) / rows.length : 0;
@@ -6510,15 +6731,17 @@ function removePerson(id) {
                 ${fairCard(heavy, 'carrying 1.5× their expected share 🔴', heavy ? 'warn' : 'ok')}
                 ${fairCard(idle, `no part in ${FAIR_WAIT_WEEKS}+ weeks, nothing scheduled 🟡`, idle ? 'warn' : 'ok')}
             </div>
-            <div class="fair-filters"><label class="fair-field">Sort <select onchange="setFair('brSort', this.value)">${sopt('total', 'Most parts first')}${sopt('least', 'Fewest parts first')}${sopt('since', 'Longest since last part')}${sopt('name', 'Elders, then MS, then name')}</select></label></div>
-            <table class="stu-table fair-table"><thead><tr><th>Brother</th><th></th><th>Parts in period</th><th>By assignment</th><th>Student parts</th><th>Last</th><th>Next</th></tr></thead><tbody>`;
+            <div class="fair-filters"><label class="stu-check"><input type="checkbox" ${withWk ? 'checked' : ''} onchange="setFair('weekend', this.checked)"> Count weekend parts (☀️ Weekend tab)</label>
+                <label class="fair-field">Sort <select onchange="setFair('brSort', this.value)">${sopt('total', 'Most parts first')}${sopt('least', 'Fewest parts first')}${sopt('since', 'Longest since last part')}${sopt('name', 'Elders, then MS, then name')}</select></label></div>
+            <table class="stu-table fair-table"><thead><tr><th>Brother</th><th></th><th>Parts in period${withWk ? ' (midweek + weekend)' : ''}</th><th>By assignment</th>${withWk ? '<th>Weekend</th>' : ''}<th>Student parts</th><th>Last</th><th>Next</th></tr></thead><tbody>`;
             rows.forEach(r => {
                 const chips = ASSIGNMENT_TYPES.filter(t => r.byType[t]).map(t => `<span class="fair-chip">${escHtml(typeLabel(t))} ${r.byType[t]}</span>`).join('') || '<span class="stu-muted">—</span>';
                 h += `<tr class="${r.heavy ? 'fair-heavy' : r.idle ? 'fair-long' : ''}">
                     <td>${escHtml(r.b.name)}${loadTags(r.b)} ${r.heavy ? '🔴' : r.idle ? '🟡' : ''}</td>
                     <td><span class="stu-badge">${escHtml(getBrotherCategory(r.b))}</span></td>
-                    <td>${fairBar(r.total, max, r.heavy ? 'heavy' : '')}${Math.abs(r.expected - avg) > 0.25 ? `<div class="stu-muted" style="font-size:11px">expected ≈ ${r.expected.toFixed(1)}</div>` : ''}</td>
+                    <td>${fairBar(r.total, max, r.heavy ? 'heavy' : '')}${withWk && r.wk ? `<div class="stu-muted" style="font-size:11px">${r.mid} midweek + ${r.wk} weekend</div>` : ''}${Math.abs(r.expected - avg) > 0.25 ? `<div class="stu-muted" style="font-size:11px">expected ≈ ${r.expected.toFixed(1)}</div>` : ''}</td>
                     <td class="fair-chips">${chips}</td>
+                    ${withWk ? `<td class="fair-chips">${['talk', 'away', 'chair', 'wt', 'prayer', 'other'].filter(k => r.wkBy[k]).map(k => `<span class="fair-chip fair-chip-wk">${escHtml(WEEKEND_ROLES[k].short)} ${r.wkBy[k]}</span>`).join('') || '<span class="stu-muted">—</span>'}</td>` : ''}
                     <td class="fair-num">${r.stuN || '<span class="stu-muted">0</span>'}</td>
                     <td>${r.last ? `${shortDate(r.last)} <span class="stu-muted">(${r.since} wk${r.since === 1 ? '' : 's'})</span>` : '<span class="stu-muted">—</span>'}</td>
                     <td>${r.next ? shortDate(r.next) : '<span class="stu-muted">—</span>'}</td></tr>`;
@@ -7026,39 +7249,6 @@ function findMonthRepeats() {
         }
 
 
-        // ==================== v21: remove people who left (from the Masterlist import) ====================
-        // Aalisin sa roster; buburahin ang pangalan nila sa mga bahagi sa Students tab mula sa susunod na linggo.
-        // Ang kasalukuyan at mga lumipas na linggo ay hindi ginagalaw (kasaysayan).
-        function removePeopleFromRoster(ids) {
-            const set = new Set(ids);
-            const gonePeople = people.filter(p => set.has(p.id));
-            const thisThu = thursdayOfWeek(manilaTodayISO());
-            const isGone = (id, name) => (id && set.has(id)) || (!id && gonePeople.some(p => normName(personName(p)) === normName(name || '') && normName(name || '')));
-            const cleared = [];
-            Object.keys(meetingEditorData).forEach(key => {
-                const m = key.match(/^week_(\d{4}-\d{2}-\d{2})$/);
-                const md = meetingEditorData[key];
-                if (!md || typeof md !== 'object') return;
-                const upcoming = m && m[1] > thisThu;
-                if (isGone(md.bibleReadingId, md.bibleReadingName)) {
-                    if (upcoming) { cleared.push(`${shortDate(m[1])} Bible Reading (${md.bibleReadingName})`); md.bibleReadingName = ''; }
-                    md.bibleReadingId = '';
-                }
-                (md.ministryParts || []).forEach((pt, i) => {
-                    if (isGone(pt.studentId, pt.name)) {
-                        if (upcoming) { cleared.push(`${shortDate(m[1])} ${pt.title || 'student part'} (${pt.name})`); pt.name = ''; }
-                        pt.studentId = '';
-                    }
-                    if (isGone(pt.assistantId, pt.assistant)) {
-                        if (upcoming) { cleared.push(`${shortDate(m[1])} ${pt.title || 'student part'} — assistant (${pt.assistant})`); pt.assistant = ''; }
-                        pt.assistantId = '';
-                    }
-                });
-            });
-            const bros = gonePeople.filter(p => brothers.some(b => normalizeBrotherName(b.name) === normalizeBrotherName(personName(p)))).map(personLabel);
-            people = people.filter(p => !set.has(p.id));
-            return { removed: gonePeople.length, cleared, brothers: bros };
-        }
 
 
         // ==================== v22: Roster editing (RP, Role, name, notes) ====================

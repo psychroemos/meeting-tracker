@@ -3,14 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Assignment Tracker – Bagong Kongregasyon</title>
+    <title>OCLM Assignment Tracker – Pansol</title>
     <link rel="stylesheet" href="lib/tailwind-utilities.css">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#374151">
     <link rel="apple-touch-icon" href="icons/icon-192.png">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="Assignment Tracker">
+    <meta name="apple-mobile-web-app-title" content="Pansol OCLM">
     <script src="lib/xlsx.bundle.min.js"></script>
     <script src="lib/jszip.min.js"></script>
         <script src="lib/pdf-lib.min.js"></script>
@@ -24,7 +24,7 @@
         <div class="max-w-7xl mx-auto">
             <!-- Header -->
             <div class="card p-8 mb-8">
-                <h1 class="text-4xl font-bold text-gray-900 mb-2">📋 Assignment Tracker – Bagong Kongregasyon</h1>
+                <h1 class="text-4xl font-bold text-gray-900 mb-2" id="appTitle">📋 OCLM Assignment Tracker – Pansol</h1>
                 <p class="text-gray-600 text-lg">Manage midweek meeting assignments fairly & easily <span id="appVersion" title="App version — if this does not show the latest version, close and reopen the app" style="font-size:12px;color:#9ca3af;margin-left:6px;"></span></p>
             </div>
 
@@ -84,7 +84,6 @@
                 <div class="card p-8">
                     <h2 class="text-2xl font-bold text-gray-900 mb-2">🎓 Student Parts</h2>
                     <p class="text-gray-600 mb-4">Bible Reading and Apply Yourself to the Field Ministry. Names chosen here also appear in the Schedule Editor and on the S-140. ★ = top suggestion. Discussion parts (e.g. “Ano ang Sasabihin Mo?”) go to an elder or ministerial servant.</p>
-                    <input type="file" id="masterlistFileInput" accept=".xlsx,.xls" onchange="handleMasterlistImport(event)" class="hidden">
                     <div id="studentsContent"></div>
                 </div>
             </div>

@@ -1,7 +1,7 @@
 {
-  "name": "Assignment Tracker – Bagong Kongregasyon",
-  "short_name": "NC Assignments",
-  "description": "Midweek meeting (OCLM) assignments para sa bagong kongregasyon",
+  "name": "OCLM Assignment Tracker – Pansol",
+  "short_name": "Pansol OCLM",
+  "description": "Midweek meeting (OCLM) assignments for Pansol Congregation",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

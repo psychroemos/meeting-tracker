@@ -67,7 +67,7 @@
         }
 
         // Initialize
-        const APP_VERSION = 'v81'; // laging kapareho ng CACHE_NAME sa sw.js
+        const APP_VERSION = 'v83'; // laging kapareho ng CACHE_NAME sa sw.js
         // v81: pangalan ng app ayon sa "Congregation name" sa Settings
         function updateAppTitle() {
             const cong = String(meetingSettings.congName || '').replace(/\s*congregation\s*$/i, '').trim();
@@ -3496,6 +3496,12 @@ function wbWeekToThursday(label, ctx) {
             return new Date(dispISO(d) + 'T12:00:00+08:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
         }
         // Buod ng isang tao kaugnay ng isang petsa (target)
+        // v83: "wala pang bahagi" = walang kahit anong bahagi bago ang linggong ito (Students tab O Assignments tab) at walang nakatakda pagkatapos
+        const NO_PART_BONUS = { bible: 150, student: 60, assistant: 110 };
+        function hasNoPartYet(p, s, thursday) {
+            if (s.prior.length || s.future.length) return false;
+            return !gridPartsOfPerson(p).some(a => a.date !== thursday);
+        }
         function personStats(hist, pid, target) {
             const all = hist[pid] || [];
             const prior = all.filter(e => e.date < target);
@@ -3587,6 +3593,7 @@ function wbWeekToThursday(label, ctx) {
                     score += 1000 - bibleCount * 200 - (isMS ? 100 : 0);
                     notes.push(isMS ? 'MS — after publishers/brothers' : 'publisher/brother — priority for Bible reading');
                     if (bibleCount) notes.push(`read the Bible ${bibleCount}× already`);
+                    if (hasNoPartYet(p, s, thursday)) { score += NO_PART_BONUS.bible; notes.unshift('no part yet — first priority'); }
                     const ra = nearestRoleGap(hist, p.id, thursday, 'Assistant');
                     if (ra && ra.w < ROLE_GAP_WEEKS) { score -= (ROLE_GAP_WEEKS - ra.w) * ROLE_GAP_STEP; notes.push(roleGapNote(ra, thursday, 'assistant')); }
                 } else {
@@ -3595,6 +3602,7 @@ function wbWeekToThursday(label, ctx) {
                     const asAsst = mine.filter(e => e.role === 'Assistant').length;
                     if (!s.lastStudent) score += 100;
                     else score += Math.min(weeksBetween(s.lastStudent.date, thursday), HISTORY_WINDOW_WEEKS) * 3;
+                    if (hasNoPartYet(p, s, thursday)) { score += NO_PART_BONUS.student; notes.unshift('no part yet — first priority'); }
                     if (asAsst > asStu.length) {
                         score += Math.min(30, 10 * (asAsst - asStu.length));
                         notes.push(`assistant ${asAsst}×, student ${asStu.length}×`);
@@ -3645,7 +3653,9 @@ function wbWeekToThursday(label, ctx) {
                 // v58: huwag masyadong malapit ang pagiging partner sa student part niya (bago o pagkatapos)
                 const rs = nearestRoleGap(hist, p.id, thursday, 'Estudyante');
                 if (rs && rs.w < ROLE_GAP_WEEKS) { score -= (ROLE_GAP_WEEKS - rs.w) * ROLE_GAP_STEP; notes.push(roleGapNote(rs, thursday, 'student part')); }
-                if (!(hist[p.id] || []).some(e => e.role === 'Estudyante' && e.date !== thursday)) { score -= 25; notes.push('not a student yet'); }
+                // v83: ang wala pang KAHIT ANONG bahagi ay inuuna (kahit assistant man lang); ang naging assistant na pero hindi pa estudyante ay itinatabi pa rin sa student part
+                if (hasNoPartYet(p, s, thursday)) { score += NO_PART_BONUS.assistant; notes.unshift('no part yet — first priority'); }
+                else if (!(hist[p.id] || []).some(e => e.role === 'Estudyante' && e.date !== thursday)) { score -= 25; notes.push('not a student yet'); }
                 if (s.future.length) { score -= 40; notes.push(`already assigned on ${shortDate(s.future[s.future.length - 1].date)}`); }
                 const adj = adjacentPartNote(p, thursday, hist, ctx);
                 if (adj) { score -= 300; notes.unshift(`⚠ ${adj}`); }
@@ -6580,11 +6590,12 @@ function removePerson(id) {
         }
 
         // ==================== v9: Fairness dashboard ====================
-        let fairState = { view: 'students', months: 6, includeFuture: true, gender: 'all', sort: 'waiting', brSort: 'total', weekend: true };
+        let fairState = { view: 'students', months: 6, includeFuture: true, gender: 'all', sort: 'waiting', brSort: 'total', weekend: true, sgSort: 'waiting', sgPick: null, sgUndo: null };
         const FAIR_WAIT_WEEKS = 8;
 
         function setFair(field, value) {
             fairState[field] = field === 'months' ? parseInt(value, 10) : (field === 'includeFuture' || field === 'weekend') ? !!value : value;
+            if (field === 'view' || field === 'months') fairState.sgPick = null;
             renderFairnessView();
         }
         function fairPeriod() {
@@ -6602,6 +6613,211 @@ function removePerson(id) {
             return `<div class="fair-bar"><span class="fair-bar-fill ${tone || ''}" style="width:${value ? pct : 0}%"></span><b>${value}</b></div>`;
         }
 
+        // ==================== v82: Students grid (Fairness tab) — lahat ng estudyante × linggo ====================
+        const STU_CLOSE_WEEKS = 4;   // dalawang bahagi (anumang papel) na ≤ ganito karaming linggo ang pagitan = "sobrang lapit"
+        const SG_STYLE = {
+            BR: { bg: '#FEF3C7', fg: '#92400E', label: 'Bible Reading' },
+            ST: { bg: '#BE8900', fg: '#FFFFFF', label: 'Student part' },
+            AS: { bg: '#FFFFFF', fg: '#92400E', label: 'Assistant' }
+        };
+        function studentGridPool() {
+            return people.filter(p => p.active !== false && p.gender && (p.atas !== 'Elder' || studentSettings.includeElders))
+                .filter(p => fairState.gender === 'all' || p.gender === fairState.gender);
+        }
+        // { [pid]: { [thu]: [ {code, role, slot, kind, title, partnerId} ] } } — mula sa Students tab (hindi kasama ang discussion)
+        function studentGridCells() {
+            const out = {};
+            const put = (pid, thu, e) => { if (!pid) return; ((out[pid] = out[pid] || {})[thu] = out[pid][thu] || []).push(e); };
+            Object.keys(meetingEditorData).forEach(key => {
+                const m = key.match(/^week_(\d{4}-\d{2}-\d{2})$/);
+                const md = meetingEditorData[key];
+                if (!m || !md || typeof md !== 'object' || isNoMeetingWeek(m[1])) return;
+                const thu = m[1];
+                const br = md.bibleReadingId || findPersonByName(md.bibleReadingName)?.id;
+                put(br, thu, { code: 'BR', role: 'student', slot: 'bible', kind: 'bible', title: 'Pagbabasa ng Bibliya' });
+                (md.ministryParts || []).forEach((pt, i) => {
+                    const kind = getPartKind(pt);
+                    if (isLeaderKind(kind) || !STUDENT_KINDS[kind]?.student) return;
+                    const sid = pt.studentId || findPersonByName(pt.name)?.id || '';
+                    const aid = STUDENT_KINDS[kind].assistant ? (pt.assistantId || findPersonByName(pt.assistant)?.id || '') : '';
+                    const title = `#${partNumberOf(pt.title, 4 + i)} ${titleText(pt.title) || STUDENT_KINDS[kind].label}`;
+                    put(sid, thu, { code: 'ST', role: 'student', slot: i, kind, title, partnerId: aid });
+                    put(aid, thu, { code: 'AS', role: 'assistant', slot: i, kind, title, partnerId: sid });
+                });
+            });
+            return out;
+        }
+        function studentGridWeeks(from, to) {
+            const keys = Object.keys(meetingEditorData).map(k => (k.match(/^week_(\d{4}-\d{2}-\d{2})$/) || [])[1]).filter(Boolean);
+            const named = keys.filter(d => { const md = meetingEditorData[getMeetingEditorKey(d)] || {};
+                return (md.bibleReadingName || '').trim() || (md.ministryParts || []).some(p => (p.name || '').trim() || (p.assistant || '').trim()); });
+            if (!named.length) return [];
+            let start = thursdayOfWeek(from > named.sort()[0] ? from : named[0]);
+            const lastNamed = named.sort()[named.length - 1];
+            const thisThu = thursdayOfWeek(manilaTodayISO());
+            let end = to === '9999-12-31' ? (lastNamed > thisThu ? lastNamed : thisThu) : thursdayOfWeek(to);
+            const weeks = [];
+            for (let d = start; d <= end && weeks.length < 80; d = addDaysISO(d, 7)) weeks.push(d);
+            return weeks;
+        }
+        function renderStudentGrid(today, from, to) {
+            if (!people.length) return '<div class="stu-empty">The roster is empty. Add people in the Students tab Roster first.</div>';
+            const weeks = studentGridWeeks(from, to);
+            if (!weeks.length) return '<div class="stu-empty">No student parts yet. Assign them in the 🎓 Students tab.</div>';
+            const cells = studentGridCells();
+            const pool = studentGridPool();
+            const thisThu = thursdayOfWeek(today);
+            const wSet = new Set(weeks);
+            // grid (brother) parts ng mga nasa pool — pang-paliwanag lang (hindi bilang)
+            const gridOf = {};
+            brothers.forEach(b => { const p = findRosterPersonForBrother(b); if (!p) return;
+                assignments.filter(a => a.brotherId === b.id && wSet.has(a.date) && !isNoMeetingWeek(a.date))
+                    .forEach(a => ((gridOf[p.id] = gridOf[p.id] || {})[a.date] = gridOf[p.id][a.date] || []).push(a.type)); });
+            const allMine = pid => Object.keys(cells[pid] || {}).sort();
+            const rows = pool.map(p => {
+                const ds = allMine(p.id);
+                const inP = ds.filter(d => wSet.has(d));
+                const past = ds.filter(d => d <= thisThu), fut = ds.filter(d => d > thisThu);
+                const last = past[past.length - 1] || null, next = fut[0] || null;
+                const close = new Set();
+                ds.forEach((d, i) => { if (i && weeksBetween(ds[i - 1], d) <= STU_CLOSE_WEEKS) { close.add(d); close.add(ds[i - 1]); } });
+                const n = (code) => inP.reduce((s, d) => s + cells[p.id][d].filter(e => e.code === code).length, 0);
+                const wait = last ? weeksBetween(last, thisThu) : null;
+                const status = !ds.length ? 'none' : !past.length ? 'first' : (!next && wait >= FAIR_WAIT_WEEKS) ? 'long' : '';
+                return { p, ds, inP, last, next, close, wait, status, st: n('ST'), as: n('AS'), br: n('BR') };
+            });
+            const sorters = {
+                waiting: (a, b) => (!!a.next - !!b.next) || ((b.wait ?? 9999) - (a.wait ?? 9999)) || personLabel(a.p).localeCompare(personLabel(b.p)),
+                name: (a, b) => personLabel(a.p).localeCompare(personLabel(b.p)),
+                most: (a, b) => (b.inP.length - a.inP.length) || personLabel(a.p).localeCompare(personLabel(b.p)),
+                least: (a, b) => (a.inP.length - b.inP.length) || personLabel(a.p).localeCompare(personLabel(b.p))
+            };
+            const sortKey = sorters[fairState.sgSort] ? fairState.sgSort : 'waiting';
+            const closePairs = rows.reduce((s, r) => s + Math.floor(r.close.size / 2 + (r.close.size % 2 ? 0.5 : 0)), 0);
+            const none = rows.filter(r => r.status === 'none').length, first = rows.filter(r => r.status === 'first').length, long = rows.filter(r => r.status === 'long').length;
+            const sopt = (v, l) => `<option value="${v}" ${sortKey === v ? 'selected' : ''}>${l}</option>`;
+            const gopt = (v, l) => `<option value="${v}" ${fairState.gender === v ? 'selected' : ''}>${l}</option>`;
+            let h = `<div class="fair-cards">
+                ${fairCard(pool.length, 'in the student rotation')}
+                ${fairCard(none, 'no part at all, nothing scheduled 🔴', none ? 'warn' : 'ok')}
+                ${fairCard(first, 'no part yet — first one is scheduled 🟠', first ? 'warn' : 'ok')}
+                ${fairCard(long, `waiting ${FAIR_WAIT_WEEKS}+ weeks, nothing scheduled 🟡`, long ? 'warn' : 'ok')}
+                ${fairCard(rows.filter(r => r.close.size).length, `with parts ≤ ${STU_CLOSE_WEEKS} weeks apart ⭕`, rows.some(r => r.close.size) ? 'warn' : 'ok')}
+            </div>
+            <div class="fair-filters">
+                <label class="fair-field">Show <select onchange="setFair('gender', this.value)">${gopt('all', 'Everyone')}${gopt('Sister', 'Sisters')}${gopt('Brother', 'Brothers')}</select></label>
+                <label class="fair-field">Sort <select onchange="setFair('sgSort', this.value)">${sopt('waiting', 'Waiting longest first')}${sopt('least', 'Fewest parts first')}${sopt('most', 'Most parts first')}${sopt('name', 'Name')}</select></label>
+            </div>
+            <div class="sg-legend">
+                ${Object.entries(SG_STYLE).map(([c, s]) => `<span class="gl-item">${gridChip(c, s.bg, s.fg, 'gchip-stu')}${s.label}</span>`).join('')}
+                <span class="gl-item">${gridChip('&nbsp;&nbsp;', '#fff', '#111', 'gchip-b2b')}Another part ≤ ${STU_CLOSE_WEEKS} weeks before/after</span>
+                <span class="gl-item"><span class="sg-grid-dot">CH</span>Assignments-tab part (not counted)</span>
+                <span class="gl-item"><span class="gl-box gl-now"></span>This week</span>
+                <span class="gl-item"><span class="gl-box away-cell" style="width:22px"></span>Not available</span>
+                <span class="gl-dim">Click a part from this week on to give it to someone else.</span>
+            </div>`;
+            if (fairState.sgPick) h += renderStudentGridPicker(fairState.sgPick);
+            // header
+            const months = [];
+            weeks.forEach(d => { const mk = addDaysISO(d, -3).slice(0, 7); const last = months[months.length - 1]; if (last && last.mk === mk) last.n++; else months.push({ mk, n: 1 }); });
+            h += `<div class="sg-wrap"><table class="grid-table grid-v14 sg-table"><thead><tr><th class="name-cell" rowspan="2">Name</th>` +
+                months.map(m => `<th class="month-header" colspan="${m.n}">${new Date(m.mk + '-15T12:00:00+08:00').toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}</th>`).join('') +
+                `<th class="total-head" rowspan="2" title="Student / assistant / Bible reading in the weeks shown">S·A·B</th><th class="total-head" rowspan="2">Last · waiting</th><th class="total-head" rowspan="2">Next</th></tr><tr>` +
+                weeks.map(d => `<th class="${d === thisThu ? 'now' : ''}${isNoMeetingWeek(d) ? ' no-mtg' : ''}" title="${meetingDayName(d)}, ${dispISO(d)}${isNoMeetingWeek(d) ? ' — no meeting' : ''}">${+dispISO(d).slice(8)}</th>`).join('') + `</tr></thead><tbody>`;
+            const groups = fairState.gender === 'all' ? ['Sister', 'Brother'] : [fairState.gender];
+            groups.forEach(g => {
+                const rs = rows.filter(r => r.p.gender === g).sort(sorters[sortKey]);
+                if (!rs.length) return;
+                h += `<tr class="grid-group"><td class="name-cell">${g === 'Sister' ? 'SISTERS' : 'BROTHERS'} <span class="gg-n">${rs.length}</span></td><td colspan="${weeks.length + 3}"></td></tr>`;
+                rs.forEach(r => {
+                    const icon = r.status === 'none' ? ' 🔴' : r.status === 'first' ? ' 🟠' : r.status === 'long' ? ' 🟡' : '';
+                    h += `<tr class="${r.status ? 'sg-row-' + r.status : ''}"><td class="name-cell" title="${escHtml(r.p.atas || '')}${r.p.pioneer ? ' · RP' : ''}">${escHtml(personLabel(r.p))}${r.p.pioneer ? ' <span class="stu-badge">RP</span>' : ''}${r.p.atas === 'MS' ? ' <span class="stu-badge">MS</span>' : ''}${r.p.atas === 'Bible Student' ? ' <span class="stu-badge">Study</span>' : ''}${icon}</td>`;
+                    weeks.forEach(d => {
+                        const es = (cells[r.p.id] || {})[d] || [];
+                        const gp = (gridOf[r.p.id] || {})[d] || [];
+                        const aw = personAwayOn(r.p, d);
+                        const ring = r.close.has(d) ? ' gchip-b2b' : '';
+                        const can = d >= thisThu;
+                        const chips = es.map(e => {
+                            const st = SG_STYLE[e.code];
+                            const partner = e.partnerId ? getPerson(e.partnerId) : null;
+                            const tip = `${e.title}${e.code === 'AS' ? ' (assistant)' : ''}${partner ? ` — with ${personLabel(partner)}` : ''}${ring ? ` — ⚠ another part ≤ ${STU_CLOSE_WEEKS} weeks away` : ''}${can ? ' — click to give it to someone else' : ''}`;
+                            const chip = gridChip(e.code, st.bg, st.fg, 'gchip-stu' + ring, tip);
+                            return can ? `<button type="button" class="sg-chip-btn" title="${escHtml(tip)}" onclick="openStudentGridPick('${d}', ${e.slot === 'bible' ? `'bible'` : e.slot}, '${e.role}', '${r.p.id}')">${chip}</button>` : `<span title="${escHtml(tip)}">${chip}</span>`;
+                        }).join('') + gp.map(t => `<span class="sg-grid-dot" title="${escHtml(typeLabel(t))} (Assignments tab)">${gridTypeStyle(t).code}</span>`).join('');
+                        h += `<td class="week-cell${d === thisThu ? ' now' : ''}${isNoMeetingWeek(d) ? ' no-mtg' : ''}${aw ? ' away-cell' : ''}" ${aw ? `title="${escHtml(awayText(aw))}"` : ''}>${chips}</td>`;
+                    });
+                    const lastTxt = r.last ? `${shortDate(r.last)} · ${r.wait === 0 ? 'this wk' : r.wait + ' wk' + (r.wait === 1 ? '' : 's')}` : '<span class="stu-muted">never</span>';
+                    h += `<td class="total-cell">${r.st}·${r.as}·${r.br}</td><td class="sg-info">${lastTxt}</td><td class="sg-info">${r.next ? shortDate(r.next) : '<span class="stu-muted">—</span>'}</td></tr>`;
+                });
+            });
+            return h + `</tbody></table></div>`;
+        }
+        // ---- palitan ang isang bahagi mula sa grid ----
+        function openStudentGridPick(thu, slot, role, pid) {
+            fairState.sgPick = { thu, slot, role, pid };
+            renderFairnessView();
+            const el = document.getElementById('sgPicker'); if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+        }
+        function closeStudentGridPick() { fairState.sgPick = null; renderFairnessView(); }
+        function studentGridCandidates(pick) {
+            const md = getWeekData(pick.thu);
+            const cells = studentGridCells();
+            const hasAny = pid => Object.keys(cells[pid] || {}).length > 0;
+            let ranked;
+            if (pick.role === 'assistant') {
+                const pt = (md.ministryParts || [])[pick.slot];
+                const stu = pt ? (getPerson(pt.studentId) || findPersonByName(pt.name)) : null;
+                ranked = stu ? rankAssistantCandidates(pick.thu, stu, pick.pid) : [];
+            } else {
+                const kind = pick.slot === 'bible' ? 'bible' : getPartKind((md.ministryParts || [])[pick.slot] || {});
+                ranked = rankStudentCandidates(pick.thu, kind, pick.pid);
+            }
+            const today = thursdayOfWeek(manilaTodayISO());
+            return ranked.filter(c => c.p.id !== pick.pid).map(c => {
+                const ds = Object.keys(cells[c.p.id] || {}).sort();
+                const past = ds.filter(d => d <= today);
+                return { ...c, never: !hasAny(c.p.id), noneYet: !past.length, wait: past.length ? weeksBetween(past[past.length - 1], today) : null, next: ds.find(d => d > today) || null };
+            }).sort((a, b) => (!!a.conflict - !!b.conflict) || (b.never - a.never) || (b.noneYet - a.noneYet) || (b.score - a.score));
+        }
+        function renderStudentGridPicker(pick) {
+            const md = getWeekData(pick.thu);
+            const cur = getPerson(pick.pid);
+            const pt = pick.slot === 'bible' ? null : (md.ministryParts || [])[pick.slot];
+            const what = pick.slot === 'bible' ? '#3 Bible Reading' : `#${partNumberOf(pt && pt.title, 4 + pick.slot)} ${titleText(pt && pt.title) || 'Student part'}`;
+            const list = studentGridCandidates(pick).slice(0, 14);
+            return `<div class="sg-picker" id="sgPicker">
+                <div class="sg-picker-h"><b>Give to someone else:</b> ${meetingDayName(pick.thu).slice(0, 3)} ${shortDate(pick.thu)} · ${escHtml(what)}${pick.role === 'assistant' ? ' (assistant)' : ''} — now <b>${escHtml(cur ? personLabel(cur) : '?')}</b>
+                    <button class="stu-x" title="Close" onclick="closeStudentGridPick()">✕</button></div>
+                <div class="sg-picker-list">${list.length ? list.map(c => {
+                    const tag = c.never ? '<span class="sg-tag sg-tag-none">no part yet</span>' : c.noneYet ? `<span class="sg-tag sg-tag-first">first part ${shortDate(c.next)}</span>` : `<span class="sg-tag">${c.wait === 0 ? 'this week' : c.wait + ' wk' + (c.wait === 1 ? '' : 's') + ' ago'}${c.next ? ` · next ${shortDate(c.next)}` : ''}</span>`;
+                    const warn = c.conflict ? `<span class="sg-warn">${escHtml(c.notes[0] || 'not available')}</span>` : (c.notes.find(n => /^⚠/.test(n)) ? `<span class="sg-warn">${escHtml(c.notes.find(n => /^⚠/.test(n)))}</span>` : '');
+                    return `<button type="button" class="sg-cand${c.conflict ? ' sg-cand-off' : ''}" onclick="applyStudentGridPick('${c.p.id}')">${escHtml(personLabel(c.p))}${c.p.pioneer ? ' (RP)' : ''} ${tag}${warn}</button>`;
+                }).join('') : '<span class="stu-muted">No one else can take this part.</span>'}</div>
+                <div class="stu-hint">Sorted: no part yet first, then the app's usual order (partner, spacing, same week). ↩ Undo is right here after you change it.</div>
+            </div>`;
+        }
+        function applyStudentGridPick(newId) {
+            const pick = fairState.sgPick; if (!pick) return;
+            const np = getPerson(newId), cur = getPerson(pick.pid);
+            if (!np) return;
+            const c = studentGridCandidates(pick).find(x => x.p.id === newId);
+            if (c && c.conflict && !confirm(`${personLabel(np)}: ${c.notes[0] || 'not a good fit for this week'}.\n\nGive the part to them anyway?`)) return;
+            pushAssignmentUndoState(true);
+            if (pick.role === 'assistant') assignAssistant(pick.thu, pick.slot, newId);
+            else assignStudent(pick.thu, pick.slot, newId);
+            fairState.sgPick = null;
+            fairState.sgUndo = { text: `${shortDate(pick.thu)}: ${cur ? personLabel(cur) : '?'} → ${personLabel(np)}` };
+            renderFairnessView();
+            appToast(`✅ ${fairState.sgUndo.text}${pick.role === 'assistant' ? ' (assistant)' : ''}.\nMake the new S-89 slip for this part (🧾 in the Students tab).`, 'ok', 9000);
+        }
+        function undoStudentGridPick() {
+            if (!fairState.sgUndo) return;
+            fairState.sgUndo = null;
+            undoLastAssignmentChange();
+            renderFairnessView();
+        }
+
         function renderFairnessView() {
             const el = document.getElementById('fairnessContent');
             if (!el) return;
@@ -6610,13 +6826,15 @@ function removePerson(id) {
             let h = `<div class="fair-toolbar">
                 <div class="fair-tabs">
                     <button class="${fairState.view === 'students' ? 'btn-primary' : 'btn-secondary'}" onclick="setFair('view','students')">🎓 Students</button>
+                    <button class="${fairState.view === 'sgrid' ? 'btn-primary' : 'btn-secondary'}" onclick="setFair('view','sgrid')">🗓 Students grid</button>
                     <button class="${fairState.view === 'brothers' ? 'btn-primary' : 'btn-secondary'}" onclick="setFair('view','brothers')">📋 Brothers' parts</button>
                 </div>
                 <label class="fair-field">Period <select onchange="setFair('months', this.value)">${opt('months', 3, 'Last 3 months')}${opt('months', 6, 'Last 6 months')}${opt('months', 12, 'Last 12 months')}</select></label>
                 <label class="stu-check"><input type="checkbox" ${fairState.includeFuture ? 'checked' : ''} onchange="setFair('includeFuture', this.checked)"> Include scheduled (future) parts</label>
             </div>
             <p class="fair-hint">Counts run from ${plainShortDate(from)}, ${from.slice(0, 4)}${fairState.includeFuture ? ' through every scheduled week' : ` to today (${plainShortDate(today)})`}. No-meeting weeks are not counted.</p>`;
-            h += fairState.view === 'students' ? renderFairStudents(today, from, to) : renderFairBrothers(today, from, to);
+            if (fairState.view === 'sgrid' && fairState.sgUndo) h += `<div class="s38-banner">✅ Changed ${escHtml(fairState.sgUndo.text)}. <button class="btn-secondary text-sm" onclick="undoStudentGridPick()">↩ Undo</button></div>`;
+            h += fairState.view === 'students' ? renderFairStudents(today, from, to) : fairState.view === 'sgrid' ? renderStudentGrid(today, from, to) : renderFairBrothers(today, from, to);
             el.innerHTML = h;
         }
 
